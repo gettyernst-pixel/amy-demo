@@ -10,6 +10,7 @@
    bend(el, bone, x, y, z): acting on top of her clip. spine: x leans forward, z leans to her right, y twists.
    head: x nods down, y turns to her left, z tilts to her right. legL/legR: x lifts the foot. tail1..: y wags.  */
 import * as THREE from "three";
+import { mergeGeometries } from "./vendor/addons/utils/BufferGeometryUtils.js";
 
 const TAU = Math.PI * 2, clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x;
 const smooth = x => { x = clamp(x); return x * x * (3 - 2 * x) }, easeOut = x => 1 - Math.pow(1 - clamp(x), 3), easeIn = x => Math.pow(clamp(x), 3);
@@ -20,9 +21,18 @@ const _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _e = new THREE.
 const UP = new THREE.Vector3(0, 1, 0), V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 
 /* ---------- materials ---------- */
-const std = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: .55, metalness: 0, ...o });
-const gloss = (color, o = {}) => new THREE.MeshPhysicalMaterial({ color, roughness: .32, clearcoat: 1, clearcoatRoughness: .12, ...o });
-const metal = (color, roughness = .22, o = {}) => new THREE.MeshStandardMaterial({ color, metalness: 1, roughness, ...o });
+/* Materials are shared (one per look), all the same cheap kind, so starting an activity never compiles new shaders.
+   Pass { own: true } for a material whose colour changes while it plays (a buzzer that flashes). */
+const MATS = {};
+function mat(o) {
+  const own = o.own; delete o.own; delete o.clearcoat; delete o.clearcoatRoughness; delete o.transmission; delete o.thickness;
+  if (own) return new THREE.MeshStandardMaterial(o);
+  const key = JSON.stringify(o, (k, v) => v && v.isTexture ? v.uuid : v);
+  return MATS[key] ??= new THREE.MeshStandardMaterial(o);
+}
+const std = (color, o = {}) => mat({ color, roughness: .55, metalness: 0, ...o });
+const gloss = (color, o = {}) => mat({ color, roughness: .26, metalness: 0, ...o });
+const metal = (color, roughness = .22, o = {}) => mat({ color, metalness: 1, roughness, ...o });
 const TEX = {};
 function canvasTex(key, w, h, draw) {
   if (TEX[key]) return TEX[key];
@@ -48,6 +58,25 @@ function lumpy(geo, amount, seed = 1) {                                  // a li
     v.multiplyScalar(1 + amount * n); p.setXYZ(i, v.x, v.y, v.z) }
   geo.computeVertexNormals(); return geo;
 }
+/* Merge the fixed pieces of a prop into one mesh per material (far fewer things to draw). keep: pieces that move or change. */
+function bake(group, keep = new Set()) {
+  group.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(group.matrixWorld).invert(), byMat = new Map(), drop = [];
+  group.traverse(o => {
+    if (!o.isMesh || Array.isArray(o.material) || keep.has(o)) return;
+    for (let q = o.parent; q && q !== group; q = q.parent) if (keep.has(q)) return;
+    let g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+    for (const k of Object.keys(g.attributes)) if (!["position", "normal", "uv"].includes(k)) g.deleteAttribute(k);
+    if (!g.attributes.uv) g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+    g.clearGroups(); g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld));
+    (byMat.get(o.material) || byMat.set(o.material, []).get(o.material)).push(g); drop.push(o);
+  });
+  for (const o of drop) o.parent.remove(o);
+  for (const [m, gs] of byMat) { const merged = mergeGeometries(gs, false); if (merged) group.add(new THREE.Mesh(merged, m)) }
+  return group;
+}
+const TEMPLATES = {}, GEO = {};
+const reuse = (key, build) => (TEMPLATES[key] ??= bake(build())).clone();     // built and merged once per page, then copied
 function taper(r0, r1, len, seg = 12) { return new THREE.CylinderGeometry(r1, r0, len, seg).translate(0, len / 2, 0) }   // along +y from 0 to len
 function point(obj, from, to) { obj.position.copy(from); obj.quaternion.setFromUnitVectors(UP, V3().subVectors(to, from).normalize()) }
 function hold(obj, hand, tipAt, len) { const d = V3().subVectors(tipAt, hand).normalize(); obj.position.copy(tipAt).addScaledVector(d, -len); obj.quaternion.setFromUnitVectors(UP, d) }
@@ -75,7 +104,7 @@ function arm(el, st, which, fwd, out, twist = 0) {
   if (!bone || !rest) return;
   _q.copy(rest).multiply(_q2.setFromEuler(_e.set(-fwd, twist, right ? out : -out)));
   const S = el._actArm ??= {}, k = right ? "R" : "L", cur = S[k] ??= bone.quaternion.clone();
-  cur.slerp(_q, st.dt ? 1 - Math.exp(-st.dt * (st.w < 1 ? 7 : 20)) : 1);   // eases in, then follows closely
+  cur.slerp(_q, st.dt ? 1 - Math.exp(-st.dt * (st.w < 1 ? 7 : 32)) : 1);   // eases in, then follows closely
   bone.quaternion.copy(cur);
 }
 function bend(el, name, x, y, z, w = 1) { const b = el._bones?.[name]; if (b) b.quaternion.multiply(_q2.setFromEuler(_e.set(x * w, y * w, z * w))) }
@@ -127,7 +156,7 @@ function burst(root, make, n, life = 1.7) {
     },
   };
 }
-const notes = root => burst(root, i => noteMesh(NOTE_COLS[i % NOTE_COLS.length]), 8, 1.9);
+const notes = root => burst(root, i => reuse("note" + i % NOTE_COLS.length, () => noteMesh(NOTE_COLS[i % NOTE_COLS.length])), 8, 1.9);
 function comic(root, text = "HA!", fill = "#FFE14D") {
   const tex = canvasTex("comic" + text + fill, 256, 128, (g, w, h) => {
     g.font = "900 82px 'Bricolage Grotesque', 'Arial Black', sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
@@ -137,7 +166,43 @@ function comic(root, text = "HA!", fill = "#FFE14D") {
   return burst(root, () => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false })); s.scale.set(1.25, .62, 1); return s }, 6, 1.3);
 }
 function starShape(r = .1) { const s = new THREE.Shape(); for (let i = 0; i < 8; i++) { const a = i / 8 * TAU, rr = i % 2 ? r * .38 : r; s[i ? "lineTo" : "moveTo"](Math.sin(a) * rr, Math.cos(a) * rr) } s.closePath(); return s }
-const sparkles = (root, c = "#FFE58A") => burst(root, () => mesh(extrude(starShape(.09), .02, .008, 1, 4), std(c, { emissive: c, emissiveIntensity: .6, roughness: .3 })), 10, .9);
+const sparkles = (root, c = "#FFE58A") => burst(root, () => reuse("spark" + c, () => { const g = new THREE.Group(); g.add(mesh(extrude(starShape(.09), .02, .008, 1, 4), std(c, { emissive: c, emissiveIntensity: .6, roughness: .3 }))); return g }), 10, .9);
+
+/* Getting ready ahead of time, so an activity never stutters when it starts:
+   prebuild() builds every prop once (in spare moments after the app loads), which also collects every material;
+   warmUp() is a tiny copy of each of those materials for an Amy to compile while she loads. */
+let PREBUILT = false;
+const later = f => window.requestIdleCallback ? requestIdleCallback(f, { timeout: 500 }) : setTimeout(f, 80);
+/* When an activity ends: free what was made just for it (the painting's canvas, glowing materials, little effects),
+   never the shapes, materials and textures every Amy shares (they stay ready, so the next start is instant). */
+export function release(root, st) {
+  const geos = new Set(Object.values(GEO)), mats = new Set(Object.values(MATS)), texs = new Set(Object.values(TEX));
+  for (const t of Object.values(TEMPLATES)) t.traverse(o => { if (o.geometry) geos.add(o.geometry) });
+  for (const r of [root, ...(st?._attached || [])]) r.traverse(o => {
+    if (o.geometry && !o.isSprite && !geos.has(o.geometry)) o.geometry.dispose();
+    for (const m of [].concat(o.material || [])) if (!mats.has(m)) { if (m.map && !texs.has(m.map)) m.map.dispose(); m.dispose() }
+  });
+  if (st?.tex && !texs.has(st.tex)) st.tex.dispose();
+}
+export function prebuild() {
+  if (PREBUILT) return; PREBUILT = true;
+  const jobs = []; for (const name in ACTS) for (const i of name === "clap" ? [0, 1] : [0]) jobs.push([name, i]);
+  const next = () => {
+    const job = jobs.shift(); if (!job) return;
+    try {
+      const el = { _visor: new THREE.Box3(V3(-.72, 1.46, .18), V3(.72, 2.5, .92)), _wrap: new THREE.Object3D(), _bones: { spine: new THREE.Object3D() }, actIndex: job[1], actMirror: false };
+      el._wrap.add(el._bones.spine); ACTS[job[0]].build(new THREE.Group(), el, {});
+    } catch (e) {}
+    later(next);
+  };
+  later(next);
+}
+export function warmUp() {
+  const g = new THREE.Group(), geo = new THREE.BoxGeometry(.001, .001, .001);
+  for (const m of Object.values(MATS)) g.add(new THREE.Mesh(geo, m));
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: woodTex("#B7793F", "#5E3A1A", "#B7793F"), transparent: true, depthWrite: false })); sp.scale.setScalar(.001); g.add(sp);
+  return g;
+}
 
 /* =====================================================================
    The activities
@@ -148,7 +213,7 @@ export const ACTS = {
   violin: {
     build(root, el, st) {
       const MS = MSign(el), body = gloss("#B5531D", { roughness: .3, clearcoatRoughness: .08 }), ebony = gloss("#151014", { roughness: .25 });
-      const v = new THREE.Group();
+      const v = reuse("violin", () => { const v = new THREE.Group();
       const out = new THREE.Shape(), half = y => Math.max(.21 * Math.sqrt(Math.max(0, 1 - ((y + .13) / .17) ** 2)), .165 * Math.sqrt(Math.max(0, 1 - ((y - .15) / .15) ** 2)));
       out.moveTo(0, -.3); for (let i = 1; i < 40; i++) { const y = -.3 + .6 * i / 40; out.lineTo(half(y), y) } out.lineTo(0, .3);
       for (let i = 39; i > 0; i--) { const y = -.3 + .6 * i / 40; out.lineTo(-half(y), y) } out.closePath();
@@ -164,17 +229,18 @@ export const ACTS = {
       v.add(mesh(new THREE.SphereGeometry(.06, 14, 10), ebony, [.08, -.25, .055], [0, 0, 0], [1, .8, .35]));   // chinrest
       const steel = metal("#E8ECF2", .2);
       for (const x of [-.015, -.005, .005, .015]) v.add(mesh(new THREE.CylinderGeometry(.0028, .0028, .86, 4), steel, [x, .22, .082]));
+      return v });
       const m = mouth(el, root);
       v.scale.setScalar(1.4); v.position.set(m.x - MS * .2, m.y - .4, m.z + .32);
       orient(v, V3(-MS * .55, .8, .25), V3(0, .2, 1));
       onSpine(el, root, v, st); pop(st, v, 0);
-      const bow = new THREE.Group();                                       // frog at her hand, along +y
+      const bow = reuse("bow", () => { const bow = new THREE.Group();     // frog at her hand, along +y
       bow.add(mesh(taper(.012, .007, 1.55), gloss("#5A3218", { roughness: .3 })));
       bow.add(mesh(new THREE.BoxGeometry(.006, 1.42, .022), std("#FFF7E6", { roughness: .8 }), [.032, .78, 0]));
       bow.add(mesh(new THREE.BoxGeometry(.035, .1, .04), ebony, [.018, .06, 0]));
       bow.add(mesh(new THREE.CylinderGeometry(.014, .014, .02, 10), metal("#D9DEE6"), [0, .12, 0]));
       bow.add(mesh(new THREE.BoxGeometry(.03, .05, .025), std("#F3EBDD"), [.018, 1.53, 0]));
-      root.add(bow);
+      return bow }); root.add(bow);
       return { v, bow, bridge: V3(0, -.06, .1), fx: notes(root) };
     },
     step(el, st, t, root) {
@@ -196,7 +262,7 @@ export const ACTS = {
   /* ---------- restaurant: a little table, a plate of spaghetti, a napkin bib; twirl, slurp, chew happily ---------- */
   spaghetti: {
     build(root, el, st) {
-      const T = new THREE.Group(); T.position.set(0, 0, 1.15); root.add(T); pop(st, T, 0);
+      const T = reuse("table", () => { const T = new THREE.Group();
       const ging = canvasTex("gingham", 128, 128, (g, w, h) => { g.fillStyle = "#fff"; g.fillRect(0, 0, w, h);
         g.fillStyle = "rgba(220,40,50,.55)"; for (let i = 0; i < 8; i++) { g.fillRect(i * 16, 0, 8, h); g.fillRect(0, i * 16, w, 8) } });
       ging.wrapS = ging.wrapT = THREE.RepeatWrapping; ging.repeat.set(3, 3);
@@ -221,40 +287,54 @@ export const ACTS = {
       const leaf = new THREE.Shape(); leaf.moveTo(0, 0); leaf.quadraticCurveTo(.035, .03, 0, .08); leaf.quadraticCurveTo(-.035, .03, 0, 0);
       for (const [x, z, r] of [[.02, .02, .4], [-.04, .03, -1.1]]) T.add(mesh(extrude(leaf, .004, .002, 1), std("#3E9B3A", { roughness: .5 }), [x, 1.27, z], [-1.2, 0, r]));
       for (let i = 0; i < 16; i++) T.add(mesh(new THREE.BoxGeometry(.012, .006, .012), std("#FFF6DC"), [.12 * Math.sin(i * 2.3), 1.24 + .01 * (i % 2), .1 * Math.cos(i * 1.7)], [i, i * .5, 0]));
+      return T }); T.position.set(0, -.27, 1.15); root.add(T); pop(st, T, 0);
+      const ging = TEX.gingham, pasta = gloss("#F6C75A", { roughness: .35, clearcoat: .4 });
       const bib = new THREE.Shape(); bib.moveTo(-.28, 0); bib.lineTo(.28, 0); bib.quadraticCurveTo(.05, -.32, 0, -.4); bib.quadraticCurveTo(-.05, -.32, -.28, 0);
-      const m = mouth(el, root), nap = mesh(extrude(bib, .012, .008, 2), std("#ffffff", { map: ging, roughness: .9 }), [m.x, m.y + .01, .9], [-.12, 0, 0]);
+      const m = mouth(el, root), nap = mesh(GEO.bib ??= extrude(bib, .012, .008, 2), std("#ffffff", { map: ging, roughness: .9 }), [m.x, m.y + .01, .9], [-.12, 0, 0]);
       onSpine(el, root, nap, st); pop(st, nap, .15);
-      const silver = metal("#E3E7EE", .18), fork = new THREE.Group();
-      fork.add(mesh(new THREE.BoxGeometry(.045, .5, .016), silver, [0, .25, 0])); fork.add(mesh(new THREE.BoxGeometry(.065, .07, .014), silver, [0, .53, 0]));
-      for (const x of [-.024, -.008, .008, .024]) fork.add(mesh(new THREE.BoxGeometry(.009, .13, .009), silver, [x, .63, 0]));
-      const ball = mesh(new THREE.TorusGeometry(.045, .028, 8, 16), pasta, [0, .65, 0], [Math.PI / 2, 0, 0]); fork.add(ball);
+      const fork = reuse("fork2", () => { const silver = metal("#EEF1F6", .14), fork = new THREE.Group();
+      fork.add(mesh(new THREE.BoxGeometry(.06, .5, .022), silver, [0, .25, 0])); fork.add(mesh(new THREE.BoxGeometry(.09, .08, .02), silver, [0, .54, 0]));
+      for (const x of [-.033, -.011, .011, .033]) fork.add(mesh(new THREE.BoxGeometry(.013, .15, .013), silver, [x, .65, 0]));
+      return fork });
+      const ball = mesh(GEO.ball ??= new THREE.TorusGeometry(.06, .04, 10, 20), pasta, [0, .66, 0], [Math.PI / 2, 0, 0]); fork.add(ball);
       root.add(fork);
-      const strand = new THREE.Group(); for (let i = 0; i < 6; i++) strand.add(mesh(new THREE.CylinderGeometry(.022, .022, 1, 6).translate(0, .5, 0), pasta)); root.add(strand); strand.visible = false;
-      return { fork, ball, strand, plateTop: V3(0, 1.22, 1.15) };
+      const strands = [];                                                    // noodles hanging from the forkful down to the plate
+      for (let j = 0; j < 3; j++) { const g = new THREE.Group(); for (let i = 0; i < 7; i++) g.add(mesh(GEO.strand ??= new THREE.CylinderGeometry(.024, .024, 1, 6).translate(0, .5, 0), pasta)); root.add(g); g.visible = false; strands.push(g) }
+      return { fork, ball, strands, plateTop: V3(0, .97, 1.15) };
     },
     step(el, st, t, root) {
-      const MS = MSign(el), w = st.w, c = t % 3.4, P = st.plateTop;
-      let lean = .1, toFork = V3(P.x, P.y - .05, P.z), spin = 0, fwd = 1.1, out = -.2;
-      st.strand.visible = false; el.eyes = "round";
-      if (c < 1.3) {                                                        // twirl, eyes on the plate
-        const a = c / 1.3 * TAU * 2.5; fwd = 1.1 + .05 * Math.sin(a); out = -.2 + .05 * Math.cos(a); spin = a;
-        toFork = V3(P.x + .03 * Math.cos(a), P.y - .06, P.z + .03 * Math.sin(a)); st.ball.scale.setScalar(.3 + .7 * smooth(c / 1.3));
-        bend(el, "head", .18, 0, 0, w);
-      } else if (c < 2.15) {                                                // lean in and slurp
-        const u = (c - 1.3) / .85; lean = .1 + .22 * easeOut(u * 1.8); fwd = 1.2; out = -.1; el.eyes = "";
-        const m = mouth(el, root).add(V3(0, 0, .14)), from = P.clone().lerp(m, easeIn(u)), pts = [];
-        for (let i = 0; i <= 6; i++) { const k = i / 6; pts.push(from.clone().lerp(m, k).add(V3(.04 * Math.sin(k * 9 + t * 22) * (1 - u), 0, 0))) }
-        st.strand.visible = u < .97; st.strand.children.forEach((s, i) => stretch(s, pts[i], pts[i + 1]));
-        st.ball.scale.setScalar(Math.max(.01, 1 - u)); bend(el, "head", .08 - .12 * easeIn(u), 0, 0, w); el.blush = Math.max(el.blush || 0, 1.2);
-      } else {                                                              // chew, happy feet
-        const u = (c - 2.15) / 1.25; el.eyes = ""; lean = .05; fwd = .9 + .25 * (1 - u); out = -.1;
+      // twirl in the plate, lift the forkful to her mouth with noodles hanging down, slurp them up, chew happily
+      const MS = MSign(el), w = st.w, c = t % 3.4, P = st.plateTop, m = mouth(el, root).add(V3(0, -.02, .16));
+      const twirlAt = a => V3(P.x + .035 * Math.cos(a), P.y + .02, P.z - .05 + .035 * Math.sin(a));
+      let lean = .1, fwd = 1.15, out = -.25, tipAt, spin = 0, hang = 0, slurp = 0;
+      el.eyes = "round";
+      if (c < 1.2) {                                                        // twirl, eyes on the plate
+        const a = c / 1.2 * TAU * 2.5; spin = a; tipAt = twirlAt(a); fwd = 1.15 + .04 * Math.sin(a);
+        st.ball.scale.setScalar(.3 + .7 * smooth(c / 1.2)); bend(el, "head", .2, 0, 0, w);
+      } else if (c < 1.75) {                                                // lift it up, noodles trailing to the plate
+        const u = smooth((c - 1.2) / .55); tipAt = twirlAt(TAU * 2.5).lerp(m, u); hang = 1;
+        fwd = 1.15 + .5 * u; out = -.25 - .25 * u; lean = .1 - .06 * u; st.ball.scale.setScalar(1); bend(el, "head", .2 - .26 * u, 0, 0, w);
+      } else if (c < 2.25) {                                                // slurp!
+        const u = (c - 1.75) / .5; tipAt = m.clone(); hang = 1; slurp = easeIn(u); fwd = 1.65; out = -.5; lean = .04; el.eyes = "";
+        st.ball.scale.setScalar(Math.max(.01, 1 - u)); bend(el, "head", -.06, 0, 0, w); el.blush = Math.max(el.blush || 0, 1.3);
+        el._wrap.scale.y *= 1 + .03 * Math.sin(u * Math.PI);
+      } else {                                                              // chew, happy feet; the fork goes back down
+        const u = (c - 2.25) / 1.15; el.eyes = ""; tipAt = m.clone().lerp(twirlAt(0), smooth(Math.min(1, u * 1.6)));
+        fwd = 1.65 - .5 * smooth(Math.min(1, u * 1.6)); out = -.5 + .25 * smooth(Math.min(1, u * 1.6)); lean = .05; st.ball.scale.setScalar(.01);
         bend(el, "head", .1 * pulse(u * 3, 1, 4), MS * .08 * Math.sin(u * TAU * 1.5), 0, w);
         bend(el, "spine", 0, 0, .06 * Math.sin(u * TAU * 2), w); feet(el, u * 3, 1, .3, w);
         el._wrap.scale.y *= 1 - .03 * Math.abs(Math.sin(u * TAU * 1.5));
       }
       bend(el, "spine", lean, 0, 0, w); wag(el, t, .3, 1.6, w);
       arm(el, st, "main", fwd, out); arm(el, st, "off", .55, .18);
-      const h = tip(el, "main", root, .55); hold(st.fork, h, toFork, .7); st.fork.rotateY(spin);
+      const h = tip(el, "main", root, .55); hold(st.fork, h, tipAt, .74); st.fork.rotateY(spin);
+      st.strands.forEach((g, j) => {                                       // each noodle: from the forkful down to the plate, swaying; slurped up from the bottom
+        g.visible = hang > 0 && slurp < .97; if (!g.visible) return;
+        const top = tipAt.clone().add(V3((j - 1) * .03, -.03, 0)), bot = V3(P.x + (j - 1) * .07, P.y + .03, P.z - .02).lerp(top, slurp), pts = [];
+        for (let i = 0; i <= 7; i++) { const k = i / 7, p = top.clone().lerp(bot, k);
+          p.x += .05 * Math.sin(k * Math.PI) * Math.sin(t * 7 + j * 2) * (1 - slurp); p.z += .07 * Math.sin(k * Math.PI) * (1 - slurp); pts.push(p) }
+        g.children.forEach((s, i) => stretch(s, pts[i], pts[i + 1]));
+      });
       say(el, 6.8, ["Mmm! 🍝", "Nom nom nom", "Bellissimo!"], t, st, 2.6);
     },
   },
@@ -262,46 +342,58 @@ export const ACTS = {
   /* ---------- art / workshops: an easel, palette in hand; dab, sweep, step back and look; the picture appears ---------- */
   paint: {
     build(root, el, st) {
-      const MS = MSign(el), wd = wood("#C8955A", "#7A4E22");
-      const e = new THREE.Group(); e.position.set(MS * 1.85, 0, .15); e.rotation.y = -MS * .785; root.add(e); pop(st, e, 0);
-      for (const [x, z] of [[-.33, .14], [.33, .14], [0, -.38]]) { const r = mesh(new THREE.BoxGeometry(.045, 1, .045).translate(0, .5, 0), wd); stretch(r, V3(x, 0, z), V3(x * .25, 2.12, 0)); e.add(r) }
-      e.add(mesh(new THREE.BoxGeometry(.86, .045, .13), wd, [0, 1.06, .1]));
-      e.add(mesh(new THREE.BoxGeometry(.12, .07, .06), wd, [0, 2.06, .1]));
+      const MS = MSign(el), wd = wood("#C8955A", "#7A4E22"), inner = !!el.actInner;
       const cv = document.createElement("canvas"); cv.width = 256; cv.height = 304;
       const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
-      const side = std("#EFE6D6", { roughness: .9 });
-      e.add(mesh(new THREE.BoxGeometry(.8, .95, .045), [side, side, side, side, std("#ffffff", { map: tex, roughness: .9 }), side], [0, 1.6, .13]));
-      const pal = new THREE.Shape(); pal.absellipse(0, 0, .26, .19, 0, TAU, false, 0);
-      const hole = new THREE.Path(); hole.absellipse(-.15, -.06, .04, .035, 0, TAU, false, 0); pal.holes.push(hole);
-      const P = new THREE.Group(); P.add(mesh(extrude(pal, .018, .01, 2), wood("#D9B07A", "#9C6E3C")));
-      [["#FF5D8F", .08, .08], ["#FFD23F", .16, -.02], ["#4CB8FF", .05, -.1], ["#7BD389", -.04, .1], ["#FFFFFF", -.07, -.02]].forEach(([c, x, y]) =>
-        P.add(mesh(lumpy(new THREE.SphereGeometry(.035, 14, 10), .15, x * 40), gloss(c, { roughness: .2 }), [x, y, .02], [0, 0, 0], [1, 1, .5])));
-      root.add(P);
-      const B = new THREE.Group(); B.add(mesh(taper(.016, .011, .5), gloss("#C0392B", { roughness: .3 })));
-      B.add(mesh(new THREE.CylinderGeometry(.017, .017, .07, 12).translate(0, .535, 0), metal("#D8DCE3")));
-      const bt = mesh(new THREE.ConeGeometry(.024, .1, 12).rotateX(Math.PI).translate(0, .62, 0), std("#FF5D8F", { roughness: .7 })); B.add(bt); root.add(B);
-      return { e, cv, g: cv.getContext("2d"), tex, P, B, bt, fx: sparkles(root) };
+      const side = std("#EFE6D6", { roughness: .9 }), face = std("#ffffff", { map: tex, roughness: .9, own: true });
+      let e = null, board = null, P = null;
+      if (!inner) {                                                         // an easel beside her, the palette in her other hand
+        e = reuse("easel", () => { const e = new THREE.Group();
+          for (const [x, z] of [[-.33, .14], [.33, .14], [0, -.38]]) { const r = mesh(new THREE.BoxGeometry(.045, 1, .045).translate(0, .5, 0), wd); stretch(r, V3(x, 0, z), V3(x * .25, 2.12, 0)); e.add(r) }
+          e.add(mesh(new THREE.BoxGeometry(.86, .045, .13), wd, [0, 1.06, .1]));
+          e.add(mesh(new THREE.BoxGeometry(.12, .07, .06), wd, [0, 2.06, .1])); return e });
+        e.position.set(MS * 1.85, 0, .15); e.rotation.y = -MS * .785; root.add(e); pop(st, e, 0);
+        e.add(mesh(GEO.canvas ??= new THREE.BoxGeometry(.8, .95, .045), [side, side, side, side, face, side], [0, 1.6, .13]));
+        P = reuse("palette", () => { const pal = new THREE.Shape(); pal.absellipse(0, 0, .26, .19, 0, TAU, false, 0);
+          const hole = new THREE.Path(); hole.absellipse(-.15, -.06, .04, .035, 0, TAU, false, 0); pal.holes.push(hole);
+          const P = new THREE.Group(); P.add(mesh(extrude(pal, .018, .01, 2), wood("#D9B07A", "#9C6E3C")));
+          [["#FF5D8F", .08, .08], ["#FFD23F", .16, -.02], ["#4CB8FF", .05, -.1], ["#7BD389", -.04, .1], ["#FFFFFF", -.07, -.02]].forEach(([c, x, y]) =>
+            P.add(mesh(lumpy(new THREE.SphereGeometry(.035, 14, 10), .15, x * 40), gloss(c, { roughness: .2 }), [x, y, .02], [0, 0, 0], [1, 1, .5])));
+          return P }); root.add(P);
+      } else {                                                              // a small board held up in her other hand
+        board = new THREE.Group(); board.add(mesh(GEO.board ??= new THREE.BoxGeometry(.52, .64, .035), [side, side, side, side, face, side])); root.add(board); pop(st, board, 0);
+      }
+      const B = reuse("brush", () => { const B = new THREE.Group(); B.add(mesh(taper(.016, .011, .5), gloss("#C0392B", { roughness: .3 })));
+        B.add(mesh(new THREE.CylinderGeometry(.017, .017, .07, 12).translate(0, .535, 0), metal("#D8DCE3"))); return B });
+      const bt = mesh(GEO.bristle ??= new THREE.ConeGeometry(.024, .1, 12).rotateX(Math.PI).translate(0, .62, 0), std("#FF5D8F", { roughness: .7, own: true })); B.add(bt); root.add(B);
+      return { e, board, P, surf: inner ? { o: board, w: .52, h: .64, y: 0, z: .025 } : { o: e, w: .8, h: .95, y: 1.6, z: .17 }, cv, g: cv.getContext("2d"), tex, B, bt, fx: sparkles(root) };
     },
     step(el, st, t, root) {
-      const MS = MSign(el), w = st.w, done = t > PAINT_T + .2, c = t % 3.3, look = !done && c > 2.35;
-      el._wrap.rotation.y += MS * .35 * w;                                  // turned a little to her easel
-      const P = paintTo(st.g, st.cv.width, st.cv.height, Math.min(1, t / PAINT_T)); st.tex.needsUpdate = true;
-      const dab = Math.pow(pulse(t, .36, 6), .6), sweep = Math.sin(t * TAU / 1.1);
+      const MS = MSign(el), w = st.w, done = t > PAINT_T + .2, c = t % 3.3, look = !done && c > 2.35, S = st.surf;
+      if (st.e) el._wrap.rotation.y += MS * .35 * w;                        // turned a little to her easel
+      const prog = Math.min(1, t / PAINT_T), q = Math.round(prog * 120);
+      if (q !== st.q) { st.q = q; st.cur = paintTo(st.g, st.cv.width, st.cv.height, prog); st.tex.needsUpdate = true }
+      const P = st.cur, dab = Math.pow(pulse(t, .36, 6), .6), sweep = Math.sin(t * TAU / 1.1);
       if (look) {                                                           // step back, tilt the head, consider it
         const u = (c - 2.35) / .95;
         arm(el, st, "main", .55, .55); bend(el, "spine", -.12 * Math.sin(u * Math.PI), 0, 0, w); bend(el, "head", -.05, 0, -MS * .28 * Math.sin(u * Math.PI), w); el.eyes = "round";
       } else if (done) {                                                    // ta-da: presents it
         arm(el, st, "main", .4, 1.6 + .15 * Math.sin(t * 6)); bend(el, "spine", -.06, 0, 0, w); el.eyes = "";
         el._wrap.position.y += .08 * Math.abs(Math.sin(t * 5)) * w;
-      } else {
+      } else if (st.e) {
         arm(el, st, "main", 1.2 + .08 * dab, .6 + .1 * sweep); bend(el, "spine", .06, 0, -MS * .08, w); bend(el, "head", .06, MS * .25, 0, w); el.eyes = "round";
+      } else {
+        arm(el, st, "main", 1.35 + .06 * dab, -.15 + .08 * sweep); bend(el, "spine", .05, 0, 0, w); bend(el, "head", .12, 0, 0, w); el.eyes = "round";
       }
-      arm(el, st, "off", .95, .55); feet(el, t, .72, .18, w, false); wag(el, t, .25, 2, w);
-      const h = tip(el, "main", root, .55), target = toRoot(root, st.e, V3((P.u - .5) * .8, 1.6 + (.5 - P.v) * .95, .17));
-      if (look || done) point(st.B, h, h.clone().add(V3(0, 1, .2))); else hold(st.B, h, target.add(V3(-MS * .02, 0, .02)), .66);
+      if (st.board) { arm(el, st, "off", 1.25, .1); st.board.position.copy(tip(el, "off", root, .55)).add(V3(-MS * .55, .38, .32)); st.board.rotation.set(-.18, MS * .28, 0) }
+      else arm(el, st, "off", .95, .55);
+      feet(el, t, .72, .18, w, false); wag(el, t, .25, 2, w);
+      const h = tip(el, "main", root, .55), target = toRoot(root, S.o, V3((P.u - .5) * S.w, S.y + (.5 - P.v) * S.h, S.z));
+      if (look || done) { point(st.B, h, h.clone().add(V3(0, 1, .2))); st.B.scale.set(1, 1, 1) }
+      else { const L = Math.max(.66, Math.min(1.05, h.distanceTo(target))); hold(st.B, h, target.add(V3(-MS * .02, 0, .02)), L); st.B.scale.set(1, L / .66, 1) }
       st.bt.material.color.set(P.color);
-      st.P.position.copy(tip(el, "off", root, .5)); st.P.rotation.set(-.9, 0, -MS * .3);
-      if (done && !st.done) { st.done = true; if (!el.actIndex) el._say?.("Ta-da! 🎨", ""); for (let i = 0; i < 6; i++) st.fx.emit(t, toRoot(root, st.e, V3((i - 2.5) * .12, 2.1, .2)), V3((i - 2.5) * .15, .5, .1), i - 2.5) }
+      if (st.P) { st.P.position.copy(tip(el, "off", root, .5)); st.P.rotation.set(-.9, 0, -MS * .3) }
+      if (done && !st.done) { st.done = true; if (!el.actIndex) el._say?.("Ta-da! 🎨", ""); for (let i = 0; i < 6; i++) st.fx.emit(t, toRoot(root, S.o, V3((i - 2.5) * S.w / 6, S.y + S.h * .55, .2)), V3((i - 2.5) * .15, .5, .1), i - 2.5) }
       st.fx.step(t);
     },
   },
@@ -309,7 +401,7 @@ export const ACTS = {
   /* ---------- jazz: saxophone, swinging, leaning back on the long notes ---------- */
   sax: {
     build(root, el, st) {
-      const MS = MSign(el), brass = metal("#DFA841", .2), s = new THREE.Group();
+      const MS = MSign(el), s = reuse("sax", () => { const brass = metal("#DFA841", .2), s = new THREE.Group();
       const path = [V3(0, .72, .03), V3(0, .6, .02), V3(0, .3, 0), V3(0, -.05, 0), V3(.02, -.3, 0), V3(.1, -.42, 0), V3(.2, -.36, 0), V3(.24, -.16, 0)];
       const curve = new THREE.CatmullRomCurve3(path), N = 60, geo = new THREE.TubeGeometry(curve, N, 1, 14), pos = geo.attributes.position;
       for (let i = 0; i <= N; i++) { const k = i / N, r = .018 + .045 * Math.pow(k, 1.4), c = curve.getPointAt(k);   // the bore widens towards the bell
@@ -318,6 +410,7 @@ export const ACTS = {
       s.add(mesh(new THREE.LatheGeometry([[.06, 0], [.075, .05], [.11, .1], [.16, .13], [.17, .135]].map(([x, y]) => new THREE.Vector2(x, y)), 28), metal("#DFA841", .2, { side: THREE.DoubleSide }), [.245, -.17, 0]));
       s.add(mesh(new THREE.CylinderGeometry(.012, .02, .1, 10), gloss("#111111"), [0, .77, .03]));
       for (let i = 0; i < 6; i++) s.add(mesh(new THREE.CylinderGeometry(.022, .022, .012, 14), gloss("#F6EEDC", { roughness: .15 }), [0, .45 - i * .1, .045], [Math.PI / 2, 0, 0]));
+      return s });
       const m = mouth(el, root); s.scale.setScalar(1.7); s.position.set(m.x - MS * .02, m.y - .95, m.z + .5); s.rotation.set(-.45, 0, MS * .3);
       onSpine(el, root, s, st); pop(st, s, 0);
       return { s, fx: notes(root) };
@@ -337,7 +430,7 @@ export const ACTS = {
   /* ---------- concerts: electric guitar; strum on the beat, headbang, jump every bar ---------- */
   guitar: {
     build(root, el, st) {
-      const MS = MSign(el), g = new THREE.Group(), red = gloss("#E23B3B", { roughness: .22 }), black = gloss("#16131A", { roughness: .3 });
+      const MS = MSign(el), g = reuse("guitar", () => { const g = new THREE.Group(), red = gloss("#E23B3B", { roughness: .22 }), black = gloss("#16131A", { roughness: .3 });
       const b = new THREE.Shape();
       b.moveTo(0, -.36); b.bezierCurveTo(.26, -.36, .33, -.18, .27, -.04); b.bezierCurveTo(.22, .05, .26, .12, .3, .24); b.bezierCurveTo(.26, .3, .19, .22, .13, .17);
       b.bezierCurveTo(.06, .2, -.06, .2, -.11, .15); b.bezierCurveTo(-.17, .26, -.27, .3, -.26, .2); b.bezierCurveTo(-.22, .1, -.22, .04, -.27, -.04); b.bezierCurveTo(-.33, -.18, -.26, -.36, 0, -.36);
@@ -350,6 +443,7 @@ export const ACTS = {
       for (let i = 0; i < 12; i++) g.add(mesh(new THREE.BoxGeometry(.066, .004, .006), metal("#E8EAEE"), [0, .23 + i * .055, .04]));
       g.add(mesh(new THREE.BoxGeometry(.11, .2, .03), black, [.015, 1.03, .02], [0, 0, -.1]));
       for (let i = 0; i < 6; i++) g.add(mesh(new THREE.CylinderGeometry(.0022, .0022, 1.2, 4), metal("#F1F3F6", .15), [-.022 + i * .009, .38, .045]));
+      return g });
       g.scale.setScalar(1.35); g.position.set(MS * .12, 1.12, 1.08); orient(g, V3(-MS * .62, .78, .12), V3(0, 0, 1));
       onSpine(el, root, g, st); pop(st, g, 0);
       return { g, fx: notes(root) };
@@ -385,7 +479,7 @@ export const ACTS = {
   /* ---------- theatre: comedy and tragedy masks on sticks; dip, then a big reveal in front of the face ---------- */
   clap: {
     build(root, el, st) {
-      const happy = !((el.actIndex || 0) % 2), M = new THREE.Shape();
+      const happy = !((el.actIndex || 0) % 2), mk = reuse("mask" + happy, () => { const M = new THREE.Shape();
       M.moveTo(0, .34); M.bezierCurveTo(.2, .34, .27, .2, .26, .04); M.bezierCurveTo(.25, -.16, .14, -.3, 0, -.32); M.bezierCurveTo(-.14, -.3, -.25, -.16, -.26, .04); M.bezierCurveTo(-.27, .2, -.2, .34, 0, .34);
       for (const x of [-.1, .1]) { const e = new THREE.Path(); if (happy) { e.moveTo(x - .06, .07); e.quadraticCurveTo(x, .15, x + .06, .07); e.quadraticCurveTo(x, .1, x - .06, .07) }
         else { e.moveTo(x - .06, .1); e.quadraticCurveTo(x, .02, x + .06, .1); e.quadraticCurveTo(x, .06, x - .06, .1) } M.holes.push(e) }
@@ -397,6 +491,7 @@ export const ACTS = {
       mk.add(mesh(new THREE.ShapeGeometry(lining, 24), std("#1C1228", { roughness: .9 }), [0, 0, -.01]));
       mk.scale.setScalar(1.25);
       mk.add(mesh(new THREE.TorusGeometry(.04, .012, 8, 18), gloss(happy ? "#E8434A" : "#5B6BFF"), [.24, .2, .05], [0, 0, .5]));
+      return mk });
       root.add(mk); pop(st, mk, .1);
       const stick = mesh(taper(.015, .012, 1), gloss("#3A2617", { roughness: .3 })); root.add(stick);
       return { mk, stick, fx: sparkles(root) };
@@ -408,7 +503,7 @@ export const ACTS = {
       arm(el, st, "main", .8 + .6 * u, .55 - .15 * u); arm(el, st, "off", .25 + .2 * shown, .5 + .9 * shown);   // other arm flung out on the reveal
       bend(el, "spine", -.08 * shown, 0, MS * .1 * Math.sin(t * 6) * shown, w);
       bend(el, "head", 0, 0, MS * .15 * u, w); wag(el, t, .25, 1.4, w);
-      const h = tip(el, "main", root, .55), face = mouth(el, root).add(V3(0, .3, .38)), side = V3(MS * 1.05, 2.0, .95);
+      const h = tip(el, "main", root, .55), face = mouth(el, root).add(V3(0, .3, .38)), side = V3(MS * (el.actInner ? .78 : 1.05), 2.0, .95);
       st.mk.position.copy(side).lerp(face, clamp(up, -.2, 1.1)); st.mk.rotation.set(0, (1 - u) * MS * .55, (1 - u) * -MS * .25);
       stretch(st.stick, h, st.mk.position.clone().add(V3(0, -.3, 0)));
       if (c > .58 && c < .64 && st.rev !== Math.floor((t + (el.actIndex || 0) * 1.3) / 2.6)) { st.rev = Math.floor((t + (el.actIndex || 0) * 1.3) / 2.6); for (let i = 0; i < 4; i++) st.fx.emit(t, st.mk.position.clone().add(V3(0, .1, .1)), V3((i - 1.5) * .4, .4 + .1 * i, .2), i - 1.5) }
@@ -420,7 +515,8 @@ export const ACTS = {
   /* ---------- museum: a gilded frame; lean in, step back, tilt the head, nod ---------- */
   museum: {
     build(root, el, st) {
-      const MS = MSign(el), f = new THREE.Group(); f.position.set(MS * 1.22, 0, .88); f.rotation.y = -MS * .55; root.add(f); pop(st, f, 0);
+      if (el.actInner) return {};
+      const MS = MSign(el), f = reuse("frame", () => { const f = new THREE.Group();
       const wd = wood("#6B4A2E", "#3B2817");
       for (const x of [-.26, .26]) { const r = mesh(new THREE.BoxGeometry(.04, 1, .04).translate(0, .5, 0), wd); stretch(r, V3(x, 0, .12), V3(x * .55, 1.35, 0)); f.add(r) }
       const art = canvasTex("museumArt", 200, 240, (g, w, h) => {
@@ -436,6 +532,7 @@ export const ACTS = {
       const hl = new THREE.Path(); hl.moveTo(-.3, -.36); hl.lineTo(-.3, .36); hl.lineTo(.3, .36); hl.lineTo(.3, -.36); hl.closePath(); fr.holes.push(hl);
       f.add(mesh(extrude(fr, .05, .025, 3, 4), metal("#D6A33A", .3), [0, 1.66, .03]));
       for (const [x, y] of [[-.38, -.44], [.38, -.44], [-.38, .44], [.38, .44]]) f.add(mesh(new THREE.SphereGeometry(.045, 12, 10), metal("#E2B24A", .25), [x, 1.66 + y, .07]));
+      return f }); f.position.set(MS * 1.22, 0, .88); f.rotation.y = -MS * .55; root.add(f); pop(st, f, 0);
       return { f };
     },
     step(el, st, t, root) {
@@ -453,11 +550,11 @@ export const ACTS = {
   foam: {
     clip: ["cheer", 1, true],
     build(root, el, st) {
-      const c = gloss("#2F6BFF", { roughness: .55, clearcoat: .3 }), f = new THREE.Group(), h = new THREE.Shape();
+      const f = reuse("foam", () => { const c = gloss("#2F6BFF", { roughness: .55, clearcoat: .3 }), f = new THREE.Group(), h = new THREE.Shape();
       h.moveTo(-.16, -.2); h.lineTo(.16, -.2); h.bezierCurveTo(.2, -.05, .2, .08, .14, .14); h.lineTo(.09, .16); h.lineTo(.09, .5); h.bezierCurveTo(.09, .57, -.02, .57, -.02, .5); h.lineTo(-.02, .16); h.bezierCurveTo(-.12, .16, -.2, .08, -.18, -.05); h.closePath();
       f.add(mesh(extrude(h, .1, .035, 3, 20), c));
       f.add(mesh(new THREE.PlaneGeometry(.22, .14), std("#ffffff", { map: canvasTex("no1", 128, 80, (g, w, hh) => { g.fillStyle = "#fff"; g.font = "900 64px 'Bricolage Grotesque', sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText("#1", w / 2, hh / 2) }), transparent: true }), [0, -.06, .09]));
-      root.add(f); return { f, fx: sparkles(root, "#9FC0FF") };
+      return f }); root.add(f); return { f, fx: sparkles(root, "#9FC0FF") };
     },
     step(el, st, t, root) {
       const MS = MSign(el), w = st.w, beat = .42, bar = frac(t / (4 * beat)), b = Math.floor(bar * 4);
@@ -477,14 +574,14 @@ export const ACTS = {
   /* ---------- fitness: hex dumbbells, alternating presses with effort ---------- */
   lift: {
     build(root, el, st) {
-      const mk = () => { const d = new THREE.Group(), plate = gloss("#2B2B33", { roughness: .4 }), chrome = metal("#E1E5EC", .15);
+      const mk = () => { const d = reuse("dumbbell", () => { const d = new THREE.Group(), plate = gloss("#2B2B33", { roughness: .4 }), chrome = metal("#E1E5EC", .15);
         d.add(mesh(new THREE.CylinderGeometry(.03, .03, .62, 12), chrome, [0, 0, 0], [0, 0, Math.PI / 2]));
         for (const x of [-.25, .25]) { d.add(mesh(new THREE.CylinderGeometry(.19, .19, .13, 6), gloss("#FF4D6D", { roughness: .3 }), [x, 0, 0], [0, 0, Math.PI / 2])); d.add(mesh(new THREE.CylinderGeometry(.08, .08, .135, 6), plate, [x, 0, 0], [0, 0, Math.PI / 2])) }
-        root.add(d); return d };
+        return d }); d.scale.setScalar(el.actCrowd ? .72 : (el.actN || 1) > 1 ? .85 : 1); root.add(d); return d };
       return { a: mk(), b: mk() };
     },
     step(el, st, t, root) {
-      const w = st.w, per = 1.4, c = frac(t / per), side = Math.floor(t / per) % 2;
+      const w = st.w, per = 1.4, c = frac(t / per), side = (Math.floor(t / per) + (el.actMirror ? 1 : 0)) % 2;   // the right half press the other arm: neighbours' inner arms never meet
       const press = c < .45 ? easeOut(c / .45) : c < .6 ? 1 : 1 - smooth((c - .6) / .4), effort = c < .45 ? Math.sin(c / .45 * Math.PI) : 0;
       const up = [side ? .15 : press, side ? press : .15];
       arm(el, st, "main", .25, .45 + 2.25 * up[0]); arm(el, st, "off", .25, .45 + 2.25 * up[1]);
@@ -492,6 +589,7 @@ export const ACTS = {
       el._wrap.scale.y *= 1 - .05 * effort * w; el.eyes = effort > .4 ? "round" : ""; el.blush = Math.max(el.blush || 0, 1 + .6 * effort);
       feet(el, t, per, .1, w, false); wag(el, t, .2, 1.4, w);
       st.a.position.copy(tip(el, "main", root, .55)); st.b.position.copy(tip(el, "off", root, .55));
+      if ((el.actN || 1) > 1) { st.a.rotation.y = .9; st.b.rotation.y = -.9 }
       say(el, 5.6, ["💪", "One more!", "Feel the burn 🔥"], t, st, 2);
     },
   },
@@ -499,11 +597,11 @@ export const ACTS = {
   /* ---------- yoga, meditation: floating over a mat, breathing, soft lights rising ---------- */
   zen: {
     build(root, el, st) {
-      const mat = new THREE.Group(), m = gloss("#9B6CFF", { roughness: .7, clearcoat: .2 });
+      const mat = reuse("yogamat", () => { const mat = new THREE.Group(), m = gloss("#9B6CFF", { roughness: .7, clearcoat: .2 });
       const r = new THREE.Shape(); r.moveTo(-.75, -.42); r.lineTo(.75, -.42); r.quadraticCurveTo(.8, -.42, .8, -.37); r.lineTo(.8, .37); r.quadraticCurveTo(.8, .42, .75, .42); r.lineTo(-.75, .42); r.quadraticCurveTo(-.8, .42, -.8, .37); r.lineTo(-.8, -.37); r.quadraticCurveTo(-.8, -.42, -.75, -.42);
       mat.add(mesh(extrude(r, .025, .01, 2), m, [0, .03, .1], [-Math.PI / 2, 0, 0]));
       mat.add(mesh(new THREE.CylinderGeometry(.08, .08, .84, 20), m, [-.86, .08, .1], [Math.PI / 2, 0, 0]));
-      root.add(mat); pop(st, mat, 0);
+      return mat }); root.add(mat); pop(st, mat, 0);
       const orbs = burst(root, i => mesh(new THREE.SphereGeometry(.045, 12, 10), std(["#FFF1B8", "#E2D6FF", "#C9F5E4"][i % 3], { emissive: ["#FFE08A", "#C9B8FF", "#9FEBCF"][i % 3], emissiveIntensity: 1 })), 8, 3);
       return { orbs };
     },
@@ -523,37 +621,39 @@ export const ACTS = {
   /* ---------- drinks: champagne coupes; anticipation, raise, clink (sparkles), sip ---------- */
   cheers: {
     build(root, el, st) {
-      const g = new THREE.Group(), glass = new THREE.MeshPhysicalMaterial({ color: "#F2FBFF", roughness: .08, metalness: 0, clearcoat: 1, transparent: true, opacity: .78, side: THREE.DoubleSide });
+      const g = reuse("coupe", () => { const g = new THREE.Group(), glass = std("#F2FBFF", { roughness: .08, transparent: true, opacity: .62, side: THREE.DoubleSide });
       g.add(mesh(new THREE.CylinderGeometry(.075, .085, .012, 24), glass, [0, .006, 0]));
       g.add(mesh(new THREE.CylinderGeometry(.011, .011, .22, 10), glass, [0, .12, 0]));
       g.add(mesh(new THREE.LatheGeometry([[0, 0], [.04, .01], [.12, .06], [.16, .11], [.165, .12]].map(([x, y]) => new THREE.Vector2(x, y)), 28), glass, [0, .23, 0]));
       g.add(mesh(new THREE.CylinderGeometry(.155, .06, .08, 24), gloss("#FFC94D", { roughness: .08, emissive: "#6B4A00", emissiveIntensity: .35 }), [0, .3, 0]));
       g.add(mesh(new THREE.TorusGeometry(.163, .006, 6, 32), gloss("#FFFFFF"), [0, .35, 0], [Math.PI / 2, 0, 0]));
-      g.scale.setScalar(2.0); root.add(g);
+      g.scale.setScalar(2.0); return g }); root.add(g);
       const bub = burst(root, () => mesh(new THREE.SphereGeometry(.012, 8, 6), std("#FFF6D8", { emissive: "#FFE9A0", emissiveIntensity: .4 })), 10, .8);
       return { g, bub, fx: sparkles(root) };
     },
     step(el, st, t, root) {
-      const MS = MSign(el), w = st.w, c = t % 3.4;
+      const MS = MSign(el), w = st.w, c = t % 3.4, friends = (el.actN || 1) > 1, hand = friends ? "off" : "main", other = friends ? "main" : "off", tm = friends ? -MS : MS;  // tm: towards her mouth
       const raise = c < .25 ? -.1 * Math.sin(c / .25 * Math.PI) : c < .65 ? backOut((c - .25) / .4) : c < 1.4 ? 1 : c < 2.4 ? .75 : 1 - smooth((c - 2.4) / .6);
-      const sip = c > 1.5 && c < 2.4 ? Math.sin((c - 1.5) / .9 * Math.PI) : 0;
-      arm(el, st, "main", .55 + .85 * raise, .25 + .75 * raise - .3 * sip); arm(el, st, "off", .3, .35);
-      bend(el, "spine", -.06 * raise - .1 * sip, 0, -MS * .05 * raise, w); bend(el, "head", -.25 * sip, 0, 0, w);
+      const clink = c > .5 && c < 1.1 ? Math.sin((c - .5) / .6 * Math.PI) : 0, sip = c > 1.5 && c < 2.4 ? Math.sin((c - 1.5) / .9 * Math.PI) : 0;
+      arm(el, st, hand, .55 + .75 * raise - .2 * sip, (.25 + .95 * raise - .45 * sip) * (el.actCrowd ? .75 : 1)); arm(el, st, other, .3, .35);
+      bend(el, "spine", -.05 * raise - .1 * sip, 0, (friends ? MS * .14 * clink : -MS * .05 * raise), w); bend(el, "head", -.25 * sip, 0, 0, w);
       el._wrap.position.y += .04 * pulse(c, 3.4, 4) * w; el.eyes = sip > .3 ? "" : "round"; feet(el, t, .8, .15, w);
-      const h = tip(el, "main", root, .55); st.g.position.copy(h).add(V3(0, -.04, 0)); st.g.rotation.z = MS * .5 * sip;
-      if (c > .62 && c < .68 && st.k !== Math.floor(t / 3.4)) { st.k = Math.floor(t / 3.4); for (let i = 0; i < 5; i++) st.fx.emit(t, h.clone().add(V3(0, .55, 0)), V3((i - 2) * .35, .5, .2), i - 2); if (!el.actIndex) el._say?.("Cheers! 🥂", "") }
+      const h = tip(el, hand, root, .55); st.g.position.copy(h).add(V3(0, -.04, 0));
+      st.g.rotation.z = tm * .5 * sip + (friends ? MS * .3 * clink : 0);               // tip it to her lips; or towards the friend's glass
+      if (c > .78 && c < .84 && st.k !== Math.floor(t / 3.4)) { st.k = Math.floor(t / 3.4); const p = h.clone().add(V3(-MS * (friends ? .35 : 0), .6, 0)); for (let i = 0; i < 5; i++) st.fx.emit(t, p, V3((i - 2) * .35, .5, .2), i - 2); if (!el.actIndex) el._say?.("Cheers! 🥂", "") }
       st.bub.every(t, .12, h.clone().add(V3(.04 * Math.sin(t * 9), .45, 0)), V3(0, .35, 0), 0); st.bub.step(t); st.fx.step(t);
     },
   },
-
-  /* ---------- games night: a trivia buzzer; wind up, slam, light flash ---------- */
+  /* ---------- games night: a game-show buzzer on a podium; wind up, slam, it lights up ---------- */
   buzzer: {
     build(root, el, st) {
-      const MS = MSign(el), b = new THREE.Group(); b.position.set(MS * .55, 0, 1.15); root.add(b); pop(st, b, 0);
-      b.add(mesh(new THREE.CylinderGeometry(.17, .23, 1.0, 28), gloss("#2B2440", { roughness: .35 }), [0, .5, 0]));
-      b.add(mesh(new THREE.TorusGeometry(.2, .02, 8, 32), metal("#E1E5EC", .2), [0, 1.0, 0], [Math.PI / 2, 0, 0]));
-      const ring = mesh(new THREE.TorusGeometry(.175, .018, 8, 32), std("#FFE58A", { emissive: "#000000" }), [0, 1.02, 0], [Math.PI / 2, 0, 0]); b.add(ring);
-      const dome = mesh(new THREE.SphereGeometry(.17, 28, 14, 0, TAU, 0, Math.PI / 2), gloss("#FF2D2D", { roughness: .15, emissive: "#000000" }), [0, 1.01, 0]); b.add(dome);
+      const MS = MSign(el), b = reuse("buzzer", () => { const b = new THREE.Group();
+        b.add(mesh(new THREE.CylinderGeometry(.17, .23, 1.0, 28), gloss("#6C4CF5", { roughness: .3 }), [0, .5, 0]));
+        for (const y of [.12, .78]) b.add(mesh(new THREE.CylinderGeometry(.18 + .06 * (1 - y), .18 + .06 * (1 - y), .05, 28), gloss("#FFD23F", { roughness: .25 }), [0, y, 0]));   // gold bands
+        b.add(mesh(new THREE.TorusGeometry(.2, .02, 8, 32), metal("#E1E5EC", .2), [0, 1.0, 0], [Math.PI / 2, 0, 0])); return b });
+      b.position.set(MS * .55, 0, 1.15); root.add(b); pop(st, b, 0);
+      const ring = mesh(new THREE.TorusGeometry(.175, .018, 8, 32), std("#FFE58A", { emissive: "#000000", own: true }), [0, 1.02, 0], [Math.PI / 2, 0, 0]); b.add(ring);
+      const dome = mesh(new THREE.SphereGeometry(.17, 28, 14, 0, TAU, 0, Math.PI / 2), gloss("#FF2D2D", { roughness: .15, emissive: "#000000", own: true }), [0, 1.01, 0]); b.add(dome);
       return { b, dome, ring, fx: sparkles(root, "#FFB0A0") };
     },
     step(el, st, t, root) {
@@ -569,27 +669,30 @@ export const ACTS = {
     },
   },
 
-  /* ---------- views: a selfie together; pose, flash, new pose ---------- */
+  /* ---------- views: a selfie together; say cheese, silly faces, the flash ---------- */
   selfie: {
     build(root, el, st) {
       if (el.actIndex) return {};
       const r = new THREE.Shape(); r.moveTo(-.1, -.2); r.lineTo(.1, -.2); r.quadraticCurveTo(.12, -.2, .12, -.18); r.lineTo(.12, .18); r.quadraticCurveTo(.12, .2, .1, .2); r.lineTo(-.1, .2); r.quadraticCurveTo(-.12, .2, -.12, .18); r.lineTo(-.12, -.18); r.quadraticCurveTo(-.12, -.2, -.1, -.2);
-      const p = new THREE.Group(); p.add(mesh(extrude(r, .02, .01, 2), gloss("#EDE8FF", { roughness: .2 })));
-      p.add(mesh(new THREE.BoxGeometry(.08, .08, .012), gloss("#1F1B2E"), [.04, .13, -.017]));
-      const flash = mesh(new THREE.SphereGeometry(.018, 10, 8), std("#ffffff", { emissive: "#000000" }), [-.03, .15, -.022]); p.add(flash);
+      const p = reuse("phone", () => { const p = new THREE.Group(); p.add(mesh(extrude(r, .02, .01, 2), gloss("#EDE8FF", { roughness: .2 })));
+        p.add(mesh(new THREE.BoxGeometry(.08, .08, .012), gloss("#1F1B2E"), [.04, .13, -.017])); return p });
+      const flash = mesh(new THREE.SphereGeometry(.018, 10, 8), std("#ffffff", { emissive: "#000000", own: true }), [-.03, .15, -.022]); p.add(flash);
       const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: canvasTex("glow", 64, 64, (g) => { const r2 = g.createRadialGradient(32, 32, 0, 32, 32, 32); r2.addColorStop(0, "rgba(255,255,255,1)"); r2.addColorStop(1, "rgba(255,255,255,0)"); g.fillStyle = r2; g.fillRect(0, 0, 64, 64) }), transparent: true, depthWrite: false }));
       glow.scale.setScalar(.001); p.add(glow); glow.position.set(-.03, .15, -.05);
       p.scale.setScalar(1.7); root.add(p); pop(st, p, 0);
-      return { p, flash, glow };
+      const stick = mesh(GEO.stick ??= new THREE.CylinderGeometry(.018, .018, 1, 8).translate(0, .5, 0), metal("#2A2733", .35)); root.add(stick); pop(st, stick, 0);
+      return { p, flash, glow, stick };
     },
     step(el, st, t, root) {
       const MS = MSign(el), w = st.w, c = t % 2.6, shot = Math.floor(t / 2.6), f = c > 1.7 && c < 1.85, pose = shot % 3;
-      const lean = (el.actIndex ? -1 : 1) * MS;                             // lean in towards each other
-      bend(el, "spine", -.03, 0, lean * .1, w); bend(el, "head", -.06, 0, (pose === 1 ? 1 : -1) * MS * .22 * smooth(c / .4), w);
+      const lean = (el.actN || 1) > 1 ? MS : 0;                            // lean in towards each other
+      bend(el, "spine", -.03, 0, lean * .12, w); bend(el, "head", -.06, 0, (pose === 1 ? 1 : -1) * MS * .22 * smooth(c / .4), w);
       el.eyes = pose === 2 ? "round" : ""; wag(el, t, .3, 1.2, w);
       if (st.p) {
-        arm(el, st, "main", 1.5, .9); arm(el, st, "off", .5, .8 + .6 * (pose === 1 ? 1 : 0));
-        st.p.position.copy(mouth(el, root)).add(V3(-MS * .3, .62, 1.05)); st.p.lookAt(mouth(el, root).add(V3(0, .3, 0)).applyMatrix4(root.matrixWorld));
+        arm(el, st, "off", 1.35, 1.25); arm(el, st, "main", .4, 1.2 + .5 * (pose === 0 ? Math.sin(t * 9) * .5 + .5 : 0));
+        const m = mouth(el, root), h = tip(el, "off", root, .5), P = m.clone().add(V3(-MS * 1.0, 1.15 + .03 * Math.sin(t * 2), .75));
+        stretch(st.stick, h, P.clone().add(V3(0, -.12, -.03)));
+        st.p.position.copy(P); st.p.lookAt(m.clone().add(V3(-MS * ((el.actN || 1) > 1 ? 1.4 : 0), .5, 0)).applyMatrix4(root.matrixWorld));
         st.flash.material.emissive.set(f ? "#ffffff" : "#000000"); st.glow.scale.setScalar(f ? 1.2 : .001);
         if (c < .1 && !st.s) { st.s = true; el._say?.(["Say cheese! 📸", "One more!", "Silly face!"][pose], "") } if (c > .5) st.s = false;
       } else { arm(el, st, "main", .4, 1.4 + .5 * (pose === 0 ? Math.sin(t * 9) * .5 + .5 : 0)); arm(el, st, "off", .3, .35 + 1.2 * (pose === 1 ? 1 : 0)) }

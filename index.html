@@ -22,7 +22,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="amy.css">
 <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
-<script type="module" src="amy3d.js?v=2026-12-07-pro5"></script>
+<script type="module" src="amy3d.js?v=2026-12-07-102405"></script>
 <script src="amy.js"></script>
 <script src="prefs/bank.js"></script>
 <script src="prefs/engine.js"></script>
@@ -131,6 +131,12 @@ img.mys{filter:blur(12px) saturate(1.25);transform:scale(1.2)}
 .plan.on{box-shadow:inset 0 0 0 2px var(--ink)}
 .radio{width:24px;height:24px;border-radius:50%;box-shadow:inset 0 0 0 2px var(--faint);flex:none;transition:box-shadow .25s}
 .plan.on .radio{box-shadow:inset 0 0 0 7px var(--ink)}
+#s-plan .plan{padding:12px 16px;margin-top:8px;background:var(--card);position:relative}
+#s-plan .plan .medal{width:42px;height:42px;border-radius:14px;display:grid;place-items:center;font-size:22px;flex:none;background:var(--bg)}
+#s-plan .plan h3{font-size:18px}
+#s-plan .plan .pop{position:absolute;top:-8px;right:14px;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;background:var(--lime);color:var(--ink)}
+#s-plan .plan.on .medal{animation:medal .5s var(--spring)}
+@keyframes medal{40%{transform:scale(1.18) rotate(-8deg)}}
 .menuitem{display:flex;align-items:center;gap:14px;width:100%;padding:16px;border-radius:var(--r-md);background:var(--bg);text-align:left;margin-top:10px;font-weight:500}
 .menuitem .mi{width:40px;height:40px;border-radius:12px;background:var(--card);display:grid;place-items:center;font-size:18px}
 
@@ -586,6 +592,10 @@ h3{font-size:18px;font-weight:700;letter-spacing:-.02em}
 #s-acts .actgrid button:active{transform:scale(.92)}
 #s-acts .actgrid button.on{background:var(--lime);color:var(--ink)}
 .duo.spin{position:relative;display:block;width:270px;height:150px;margin:0 auto}
+.duo.spin.group{width:min(352px,94vw);height:140px}   /* a group: a wide, low stage, so everyone (and their props) fits */
+.duo.spin.group.g4{height:120px}
+#matchB .duo.spin{margin-top:30px}   /* headroom: the swing's hops, jumps and hats stay clear of the top */
+#matchB .duo.spin.group{margin-top:18px}
 .duo.spin amy-mascot{position:absolute;inset:0;width:100%!important;height:100%!important;margin:0}
 .pophead span{display:inline-block;animation:wordpop .55s var(--spring) both}
 @keyframes wordpop{from{opacity:0;transform:translateY(16px) scale(.5)}}
@@ -623,7 +633,7 @@ h3{font-size:18px;font-weight:700;letter-spacing:-.02em}
 
 <!-- ================= Name ================= -->
 <section class="screen full" id="s-name">
-  <div class="row between" style="height:44px"><button class="iconbtn" onclick="back()">${I.back}</button><span class="muted small">1 of 3</span><span style="width:44px"></span></div>
+  <div class="row between" style="height:44px"><button class="iconbtn" onclick="back()">${I.back}</button><span class="muted small">1 of 4</span><span style="width:44px"></span></div>
   <div class="row" style="align-items:flex-end;gap:4px;margin-top:22px"><div id="nameAmy"></div><div class="bubble" style="margin-bottom:60px">Tell me a little about you</div></div>
   <input id="nameIn" class="field" style="margin-top:16px" placeholder="Your first name" maxlength="16" autocomplete="given-name" enterkeyhint="next">
   <div class="basics" id="signupBasics"></div>
@@ -633,7 +643,7 @@ h3{font-size:18px;font-weight:700;letter-spacing:-.02em}
 
 <!-- ================= Calendar ================= -->
 <section class="screen full" id="s-cal">
-  <div class="row between" style="height:44px"><button class="iconbtn" onclick="back()">${I.back}</button><span class="muted small">2 of 3</span><span style="width:44px"></span></div>
+  <div class="row between" style="height:44px"><button class="iconbtn" onclick="back()">${I.back}</button><span class="muted small">2 of 4</span><span style="width:44px"></span></div>
   <div class="row" style="align-items:flex-end;gap:4px;margin-top:14px"><div id="calAmy"></div><div class="bubble" id="calBubble" style="margin-bottom:60px">I'll find nights you're free</div></div>
   <div id="calConnect" class="phase">
     <h2 style="margin-top:6px">Connect your calendar</h2>
@@ -649,8 +659,19 @@ h3{font-size:18px;font-weight:700;letter-spacing:-.02em}
     <h2 id="scanTitle" style="margin-top:6px"></h2>
     <p class="muted" id="scanSub" style="margin-top:8px"></p>
     <div class="days" id="scanGrid" style="margin-top:18px"></div>
-    <button class="btn" id="scanDone" style="margin-top:22px;opacity:0;pointer-events:none" onclick="startTaste('onboard')">Continue</button>
+    <button class="btn" id="scanDone" style="margin-top:22px;opacity:0;pointer-events:none" onclick="openPlanPick()">Continue</button>
   </div>
+</section>
+
+<!-- ================= Choose a plan (after sign-up) ================= -->
+<section class="screen full" id="s-plan">
+  <div class="row between" style="height:44px"><button class="iconbtn" onclick="back()">${I.back}</button><span class="muted small">3 of 4</span><span style="width:44px"></span></div>
+  <div class="row" style="align-items:flex-end;gap:4px;margin-top:4px"><div id="planAmy"></div><div class="bubble" id="planBubble" style="margin-bottom:46px">Your first month is on me 🎁</div></div>
+  <h2 style="margin-top:2px">Choose your plan</h2>
+  <p class="muted small" style="margin-top:6px">Each tap is a night out for you and the person you tapped with. Change or cancel anytime.</p>
+  <div id="planList" style="margin-top:6px"></div>
+  <button class="btn" id="planGo" style="margin-top:16px" onclick="pickPlanDone()"></button>
+  <p class="muted xs center" id="planThen" style="margin-top:8px"></p>
 </section>
 
 <!-- ================= Preference discovery questionnaire ================= -->
@@ -987,6 +1008,24 @@ async function scanCal(provider){
   if(provider) $("scanTitle").textContent=`${provider} connected`;
   Object.assign($("scanDone").style,{opacity:1,pointerEvents:"auto",transition:"opacity .4s"});
 }
+/* After sign-up: pick a plan (Silver to start), the first month is free, then the questionnaire */
+const PLAN_UI={bronze:["🥉","Cozy local nights"],silver:["🥈","Great pick!"],gold:["🥇","Ooh, fancy ✨"],platinum:["💎","Box seats! 👑"]};
+function openPlanPick(){
+  if(!ORDER.includes(S.tier)) S.tier="silver";
+  $("planAmy").innerHTML=amy("present",96);
+  $("planList").innerHTML=ORDER.map(k=>{ const t=TIERS[k];
+    return `<button class="plan ${k===S.tier?"on":""}" data-k="${k}" onclick="pickPlan('${k}')" aria-label="${t.label}: ${t.taps} tap${t.taps>1?"s":""} a month, $${t.price} a month">${k==="silver"?`<span class="pop">Most popular</span>`:""}<span class="medal">${PLAN_UI[k][0]}</span><div class="grow"><h3>${t.label}</h3><p class="muted small">${t.taps} tap${t.taps>1?"s":""} a month · ${t.perk}</p></div><b class="head" style="font-size:18px">$${t.price}</b><span class="radio"></span></button>` }).join("");
+  pickPlan(S.tier,true); go("s-plan");
+}
+function pickPlan(k,quiet){
+  S.tier=k; save();
+  document.querySelectorAll("#planList .plan").forEach(b=>{ b.classList.toggle("on",b.dataset.k===k); b.setAttribute("aria-pressed",b.dataset.k===k) });
+  const t=TIERS[k]; $("planGo").textContent=`Start my free month on ${t.label}`; $("planThen").textContent=`Free for 30 days, then $${t.price}/month`;
+  if(quiet) return;
+  buzz(12); $("planBubble").textContent=PLAN_UI[k][1]; $("planBubble").style.animation="none"; void $("planBubble").offsetWidth; $("planBubble").style.animation="";
+  const a=$("planAmy").firstElementChild; if(a){ setPose(a,"cheer"); clearTimeout(a._planT); a._planT=setTimeout(()=>setPose(a,"present"),1400) }
+}
+function pickPlanDone(){ save(); startTaste('onboard') }
 function finishOnboarding(){ connect(); go("s-home","fade"); setTimeout(()=>toast("Your first month is free 🎉"),500) }
 
 /* =====================================================================
@@ -1285,6 +1324,7 @@ function renderHome(){
     <div class="orb rise">${amy(next?actPose(next.event):"wave",204)}</div>
     <h1 class="homehead rise d1">Who did you meet today, ${S.name}?</h1>
     ${card?`<div class="gcard rise d2"><p>${card.text}</p><div class="tags">${card.tags.map(t=>`<span>${t}</span>`).join("")}</div><button class="inner" onclick="${card.act}">${card.btn}</button></div>`:""}`;
+  if(next){ const o=document.querySelector("#homeBody .orb amy-mascot"); if(o) o.lift=.3 }   // doing the night's thing: room for props on the floor
   $("suggest").innerHTML=[["openAmyMaker()","🎨 My Amy"],["go('s-tickets','fade')",I.ticket+"My tickets"],["go('s-prefs')","My preferences"],["go('s-profile')","Free evenings"]]
     .map(([f,l])=>`<button class="schip" onclick="${f}">${l}</button>`).join("");
 }
@@ -1611,7 +1651,7 @@ async function showMatch(tk){
 /* What the Amys do for a night (acts.js): violin for classical, spaghetti for food, painting for art, …
    i: place in the group, n: group size (the right half mirror, so props end up on the outside). */
 function actPose(ev,i=0,n=1){ const a=window.AmyActFor?.(ev); if(a) return "do_"+a; if(ev?.cat==="talk") return "idea"; return `skit_dance${1+(hash(ev?.name||"")%2)}_${i<n/2?"L":"R"}` }
-function startAct(els,ev,t0){ els.forEach((a,i)=>{ a._hush?.(); a.actIndex=i; a.actMirror=i>=els.length/2&&els.length>1; a.actStart=t0; a.setAttribute("pose",actPose(ev,i,els.length)) }) }
+function startAct(els,ev,t0){ els.forEach((a,i)=>{ a._hush?.(); a.actIndex=i; a.actN=els.length; a.actMirror=i>=els.length/2&&els.length>1; a.actStart=t0; a.setAttribute("pose",actPose(ev,i,els.length)) }) }
 /* Demo: every night's animation, one after another (or tap one) */
 const ACT_DEMO=[["classical","Classical concert","🎻","a classical concert"],["food","Restaurant","🍝","a restaurant or food night"],["art","Art & workshops","🎨","art or a workshop"],["jazz","Jazz","🎷","a jazz club"],
   ["music","Concert","🎸","a concert or DJ night"],["comedy","Comedy","😂","a comedy show"],["theater","Theatre","🎭","the theatre"],["museum","Museum","🖼️","a museum"],["sports","Sports","🏆","a game"],
@@ -1620,7 +1660,7 @@ const ACT_DEMO=[["classical","Classical concert","🎻","a classical concert"],[
 let actsTimer=0, actsIdx=0;
 function openActs(){
   const friend={color:(AMY_COLORS.find(c=>c[0]==="Bubblegum")||[0,"#FF9ECF"])[1],hat:"crown"};
-  $("actsStage").innerHTML=amy("idle",170)+amy("idle",170,1,"",friend);
+  $("actsStage").innerHTML=amy("idle",170)+amy("idle",170,1,"",friend); $("actsStage").querySelectorAll("amy-mascot").forEach(a=>a.lift=.45);
   $("actsGrid").innerHTML=ACT_DEMO.map(([k,l,e],i)=>`<button onclick="actsAuto(false);showAct(${i})"><span>${e}</span>${l}</button>`).join("");
   go("s-acts","up"); setTimeout(()=>{ showAct(0); actsAuto(true) },RM?0:450);
 }
@@ -1646,11 +1686,11 @@ async function showTicketStage(tk){
   await wait(RM?0:560);
   $("matchA").style.display="none";
   const d=new Date(tk.date), others=tk.group.filter(g=>g.id!==tk.mine);
-  const spin2=tk.group.length===2;   // two of you: Amys hold arms and hop round in a circle
+  const spin2=tk.group.length===2, n=tk.group.length;   // two of you: Amys hold arms and hop round in a circle; a group shares one stage
+  const crew=[...tk.group].sort((a,b)=>(b.id===tk.mine)-(a.id===tk.mine));
   const words="You're going out!".split(" ").map((w,i)=>`<span style="animation-delay:${.15+i*.12}s">${w}</span>`).join(" ");
   $("matchB").innerHTML=`
-    ${spin2?`<div class="duo spin">${[...tk.group].sort((a,b)=>(b.id===tk.mine)-(a.id===tk.mine)).map(g=>g.id===tk.mine?amy("spin",130):amy("spin",130,hueFor(g.name),"",g.look)).join("")}</div>`
-      :`<div class="duo">${(sz=>tk.group.map(g=>`<div style="margin:0 -${Math.round(sz*.11)}px">${g.id===tk.mine?amy("cheer",sz):amy("cheer",sz,hueFor(g.name),"",g.look)}</div>`).join(""))({2:130,3:104,4:88}[tk.group.length]||130)}</div>`}
+    <div class="duo spin ${spin2?"":"group g"+n}">${crew.map(g=>g.id===tk.mine?amy(spin2?"spin":"cheer",130):amy(spin2?"spin":"cheer",130,hueFor(g.name),"",g.look)).join("")}</div>
     <h1 class="pophead" style="font-size:34px;margin-top:2px">${words}</h1>
     <p class="rise d2" style="color:rgba(255,255,255,.6);margin-top:8px">Same ticket for you and ${others.map(o=>o.name).join(" & ")}${tk.fit?`<br>Picked for your shared taste`:""}</p>
     <div class="printer"><div class="slot"></div><div class="feed">
@@ -1666,10 +1706,12 @@ async function showTicketStage(tk){
       <button class="btn lime" style="margin-top:4px" onclick="addToCal('${tk.id}')">Add to my calendar</button>
       <button class="btn soft" style="margin-top:10px" onclick="go('s-home','down')">Done</button></div>`;
   $("matchB").style.display="block"; document.querySelectorAll("#matchB .duo amy-mascot").forEach(a=>a.blush=1.4);
-  const duoEls=[...document.querySelectorAll("#matchB .duo amy-mascot")];
+  const duoEls=[...document.querySelectorAll("#matchB .duo amy-mascot")]; duoEls.forEach(a=>a.lift=.45);
   if(spin2){ const t0=performance.now()/1000+.7;   // swing, land, step apart, then do the night's thing together
     duoEls.forEach((a,i)=>{ a.spinPhase=i; a.spinStart=t0; a.spinSpread=1.55; a.actIndex=i; a.actMirror=i===1; a.actStart=t0+4.1; a.spinEnd=actPose(tk.event,i,2) }) }
-  else setTimeout(()=>startAct(duoEls,tk.event,performance.now()/1000),RM?0:900);
+  else { const X={3:[-3,0,3],4:[-3.9,-1.3,1.3,3.9]}[n]||[0];   // a group: evenly spaced, the ones in the middle keep their props close
+    duoEls.forEach((a,i)=>{ a.offsetX=.35+(X[i]||0); a.turn=X[i]<-.1?.7:X[i]>.1?0:.35; a.actCrowd=true; a.actInner=i>0&&i<n-1 });
+    setTimeout(()=>startAct(duoEls,tk.event,performance.now()/1000),RM?0:900) }
   const t=$("printTicket");
   if(RM){ t.style.transform="none"; $("ticketBtns").style.opacity=1; confetti(); return }
   // the ticket prints out of a glowing slot, line by line

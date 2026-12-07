@@ -26,7 +26,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
 import { clone as cloneSkinned } from "./vendor/addons/utils/SkeletonUtils.js";
-import { ACTS, actFor, prepare, finish } from "./acts.js?v=2026-12-07k";
+import { ACTS, actFor, prepare, finish, warmUp, prebuild, release } from "./acts.js?v=2026-12-07-102405";
 window.AmyActFor = actFor;   // for the app: which activity fits a night
 
 const RM = matchMedia("(prefers-reduced-motion: reduce)");
@@ -67,6 +67,8 @@ class AmyMascot extends HTMLElement {
     this._pose = "idle";
   }
   get pose(){ return this._pose }
+  get lift(){ return this._lift || 0 }
+  set lift(v){ this._lift = v; this._resize() }        // raise the scene inside her box (world units): room for props on the floor in front
   get spinX(){ return SPIN.CX + (this.spinPhase ? SPIN.R : -SPIN.R) }   // where the swing puts her at the start (world units)
   setPose(p){ this.setAttribute("pose", p); return this }
   attributeChangedCallback(n, o, v){
@@ -166,6 +168,11 @@ class AmyMascot extends HTMLElement {
       this._scene = scene; this._model = model;
       this._dress(model);
       this._play(false);
+      try {                                                 // activities never stall on new shaders: compile them now, off the main thread where possible
+        const g = warmUp(); scene.add(g);
+        Promise.resolve(renderer.compileAsync ? renderer.compileAsync(scene, this._cam) : renderer.compile(scene, this._cam)).catch(() => {}).finally(() => scene.remove(g));
+      } catch (e) {}
+      prebuild();                                           // once per page: build every prop ahead of time
     }
     // environment reflections for the glossy visor (per graphics context)
     const pm = new THREE.PMREMGenerator(renderer); this._scene.environment = pm.fromScene(new RoomEnvironment(), .04).texture; pm.dispose();
@@ -247,7 +254,7 @@ class AmyMascot extends HTMLElement {
     this._r.setSize(w*(1+PAD.l+PAD.r), h*(1+PAD.t+PAD.b), false); cam.aspect = aspect;
     const d = Math.max(4.3/(2*Math.tan(vf)), 3.6/(2*Math.tan(vf)*aspect));   // whole body, tail and a jump in frame
     cam.setViewOffset(w, h, -PAD.l*w, -PAD.t*h, w*(1+PAD.l+PAD.r), h*(1+PAD.t+PAD.b));   // same size, plus room around her (see PAD)
-    cam.position.set(.35, 1.95, d); cam.lookAt(.35, 1.82, 0); cam.updateProjectionMatrix();
+    const L = this._lift || 0; cam.position.set(.35, 1.95 - L, d); cam.lookAt(.35, 1.82 - L, 0); cam.updateProjectionMatrix();
     this._draw(performance.now()/1000, 0);
   }
   _loop(){
@@ -314,10 +321,10 @@ class AmyMascot extends HTMLElement {
   }
   _endAct(switching){
     const k = this._act; if (!k) return; this._act = null; this._hush();
-    k.st?._attached?.forEach(o => { o.parent?.remove(o); o.traverse(c => { c.geometry?.dispose() }) });   // instruments she held
+    k.st?._attached?.forEach(o => o.parent?.remove(o));   // instruments she held
     if (!switching){ this._actArm = null; this.eyes = "" }
     this._scene.remove(k.root);
-    k.root.traverse(o => { o.geometry?.dispose(); (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => m?.dispose()) });
+    release(k.root, k.st);                                // frees only what this activity made for itself
     if (switching) return;
     if (this._armRest){ this._armL?.quaternion.copy(this._armRest[0]); this._armR?.quaternion.copy(this._armRest[1]) }
     for (const n in this._boneRest) if (!["armL","armR"].includes(n) && !this._liveKeyed().has(n)) this._bones[n].quaternion.copy(this._boneRest[n]);

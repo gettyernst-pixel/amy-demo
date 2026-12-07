@@ -26,7 +26,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
 import { clone as cloneSkinned } from "./vendor/addons/utils/SkeletonUtils.js";
-import { ACTS, actFor, prepare, finish, warmUp, prebuild, release } from "./acts.js?v=2026-12-07-102405";
+import { ACTS, actFor, prepare, finish, warmUp, prebuild, release } from "./acts.js?v=2026-12-07-171425";
 window.AmyActFor = actFor;   // for the app: which activity fits a night
 
 const RM = matchMedia("(prefers-reduced-motion: reduce)");
@@ -138,6 +138,10 @@ class AmyMascot extends HTMLElement {
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NeutralToneMapping; renderer.toneMappingExposure = 1.05;
     this._r = renderer; this.shadowRoot.append(renderer.domElement);
+    renderer.domElement.addEventListener("webglcontextlost", e => { e.preventDefault();
+      setTimeout(() => { if (this._r !== renderer) return; this._release(); this._lost = (this._lost || 0) + 1;
+        if (this._lost > 3) return this._fallback();                              // keeps failing: her picture instead
+        if (this._visible && this.isConnected) this._gl() }, 250) }, { once: true });
     if (!this._scene){
       this._loading = true;
       let gltf; try { gltf = await loadModel() } catch(e){ this._loading = false; this._release(); return this._fallback() }

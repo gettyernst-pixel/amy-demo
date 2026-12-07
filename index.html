@@ -19,15 +19,15 @@
 <link rel="preconnect" href="https://s1.ticketm.net" crossorigin>
 <link rel="preconnect" href="https://fktpiveoeiqudwssfnti.supabase.co" crossorigin>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700;12..96,800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="amy.css">
 <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
-<script type="module" src="amy3d.js?v=2026-12-07-102405"></script>
+<script type="module" src="amy3d.js?v=2026-12-07-171425"></script>
 <script src="amy.js"></script>
 <script src="prefs/bank.js"></script>
 <script src="prefs/engine.js"></script>
 <script src="match.js?v=2026-12-06b"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="vendor/supabase-2.120.0.js"></script>
 <style>
 /* ============ Design tokens ============ */
 :root{
@@ -379,6 +379,8 @@ h3{font-size:18px;font-weight:700;letter-spacing:-.02em}
 .hero .iconbtn{background:#fff;color:var(--ink);box-shadow:0 8px 24px rgba(0,0,0,.25)}
 .chip{background:#fff;box-shadow:var(--lift)}
 .dark .chip{background:rgba(255,255,255,.14);box-shadow:none;color:#fff}
+#tapsChip:before{content:"";width:7px;height:7px;border-radius:50%;background:rgba(255,255,255,.35);transition:background .3s}
+#tapsChip.live:before{background:#7CE36B;box-shadow:0 0 8px #7CE36B}
 
 /* stickers: little tilted labels */
 .tag.lime,.countchip{background:var(--lime);color:var(--ink);transform:rotate(-3deg)}
@@ -1446,10 +1448,19 @@ function listenMotion(){ if(motionOn) return; motionOn=true; let last=0;
    The tap (Supabase Realtime)
    ===================================================================== */
 let channel=null, seeking=false, matched=false, peers=new Map(), seekTimer=null, seekStart=0, firstPeerAt=0;
+let sbClient=null, liveRetry=null;
 function connect(){ if(channel||!window.supabase) return;
-  const sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
-  channel=sb.channel("amy-tap-v4",{config:{broadcast:{self:false}}});
-  channel.on("broadcast",{event:"seek"},({payload})=>onSeek(payload)).on("broadcast",{event:"match"},({payload})=>onMatch(payload)).on("broadcast",{event:"carry"},({payload})=>onCarry(payload)).subscribe() }
+  sbClient??=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY);
+  const ch=channel=sbClient.channel("amy-tap-v4",{config:{broadcast:{self:false}}});
+  ch.on("broadcast",{event:"seek"},({payload})=>onSeek(payload)).on("broadcast",{event:"match"},({payload})=>onMatch(payload)).on("broadcast",{event:"carry"},({payload})=>onCarry(payload))
+    .subscribe(status=>{ if(ch!==channel) return; showLive();
+      if(status==="CHANNEL_ERROR"||status==="TIMED_OUT"||status==="CLOSED") reconnect(2000) }) }
+function reconnect(ms=0){ clearTimeout(liveRetry); liveRetry=setTimeout(()=>{ if(!S?.name) return; const old=channel; channel=null; if(old) sbClient?.removeChannel(old); connect(); showLive() },ms) }
+const isLive=()=>channel?.state==="joined";
+function showLive(){ $("tapsChip")?.classList.toggle("live",isLive()) }
+addEventListener("online",()=>reconnect(300));
+document.addEventListener("visibilitychange",()=>{ if(!document.hidden&&S?.name&&!isLive()) reconnect(300) });
+setInterval(()=>{ showLive(); if(!S?.name) return; if(!channel) connect(); else if(!isLive()&&channel.state!=="joining") reconnect() },5000);   // checks every few seconds
 const send=(event,payload)=>channel&&channel.send({type:"broadcast",event,payload});
 const myBusy=()=>Object.keys(S.busy||{});
 
@@ -1463,7 +1474,7 @@ function resetTap(){
   stopCeleb();
   setPose($("tapAmy").firstElementChild,"idle");
   const left=tapsLeft(), out=left===0;
-  $("tapsChip").textContent=`${left} tap${left===1?"":"s"} left`;
+  $("tapsChip").textContent=`${left} tap${left===1?"":"s"} left`; showLive();
   $("tapTitle").textContent=out?"You're out of taps":"Hold your phones together";
   $("tapSub").textContent=out?"Taps reset next month, or change your plan in Profile.":"Both of you tap Amy, or give your phones a gentle bump.";
   const A=$("tapAmy").firstElementChild, btn=$("tapAmyBtn");   // out of taps: Amy sits there sad, and you can poke her (no search starts)
@@ -1989,6 +2000,7 @@ if(S&&S.name){ S.busy=S.busy||{}; if(S.prefs&&!S.prefs.questionnaire_version) S.
   S.tickets=(S.tickets||[]).filter(t=>t.event&&t.event.img); S.tickets.forEach(t=>t.revealed=true); save(); connect();
   $("s-welcome").classList.remove("on"); $("s-home").classList.add("on"); current="s-home"; renderHome(); updateTabbar(); greetOnOpen() }
 addEventListener("resize",updateTabbar);
+if("serviceWorker" in navigator&&location.protocol==="https:") addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}));
 </script>
 </body>
 </html>

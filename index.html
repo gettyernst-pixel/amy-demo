@@ -895,7 +895,7 @@ const save=()=>localStorage.setItem("amy",JSON.stringify(S));
 if(S&&S.look) setMyLook(S.look);
 const tier=()=>TIERS[S.tier];
 const tapsLeft=()=>Math.max(0,tier().taps-S.tapsUsed);
-const upcoming=()=>S.tickets.filter(t=>!t.checkedIn).sort((a,b)=>new Date(a.date)-new Date(b.date));
+const upcoming=()=>S.tickets.filter(t=>!t.checkedIn&&shownTicket(t)).sort((a,b)=>new Date(a.date)-new Date(b.date));
 
 /* =====================================================================
    Navigation with real transitions.
@@ -1290,13 +1290,24 @@ const preloadTicket=tk=>{ if(tk?.event){ preloadImg(evImg(tk.event)); preloadImg
 const CAT_IMG={jazz:"jazz",comedy:"standup",music:"acoustic",theater:"improv",food:"sushi",drinks:"wine",games:"trivia",classical:"orchestra",views:"rooftop",art:"songwriter",museum:"museum",talk:"bar",sports:"launch",fitness:"rooftop",social:"bar"};
 const imgFallback=ev=>`onerror="this.onerror=null;this.src='img/${CAT_IMG[ev?.cat]||"mystery"}.jpg'"`;
 const realEv=r=>({name:r.title,venue:r.venue||r.address||"",hood:r.hood||"New York",time:r.time_label,img:r.img||r.image,cat:CATF[r.cat]?r.cat:"social",alc:!!r.alc,
-  url:r.url,source:r.source,start:r.starts_at,price:r.price_min,lat:r.lat,lng:r.lng,avail:r.availability||null,real:true,p:r.p||null});
+  url:r.url,source:r.source,start:r.starts_at,price:r.price_min,lat:r.lat,lng:r.lng,avail:r.availability||null,real:true,cool:!!r.cool,p:r.p||null});
 // One-time snapshot of NYC events (today -> Jan 31), bundled with the app: only evening events that
 // still had tickets when it was taken, each with a small photo saved next to it (data/img). No live data needed.
 async function loadRealEvents(){
   localStorage.removeItem("amy_real");                     // old live-data cache
-  try{ const r=await fetch("data/events.json"); if(r.ok){ const d=await r.json(); REAL.list=d.events.map(realEv); REAL.checked=d.checked_at } }catch(e){}
+  try{ const r=await fetch("data/events.json?v=2026-12-07-cool2"); if(r.ok){ const d=await r.json(); const cut=d.events.some(e=>e.cool);   // a new name, so no phone keeps an older copy
+    REAL.list=(cut?d.events.filter(e=>e.cool):d.events).map(realEv); REAL.checked=d.checked_at; if(cut) markCool(d.events) } }catch(e){}
 }
+// Only really good nights (data/events.json "cool": hand-checked venues and shows, no random meetups or workshops).
+// Tickets made before that list existed: look each one up once, by its start and venue, and take the tidied name.
+function markCool(all){
+  if(!S?.tickets?.length) return;
+  const byKey=new Map(all.map(e=>[e.starts_at+"|"+(e.venue||e.address||""),e])); let changed=false;
+  S.tickets.forEach(t=>{ const ev=t.event; if(!ev?.real||ev.cool!=null) return;
+    const m=byKey.get(ev.start+"|"+ev.venue); ev.cool=!!m?.cool; if(m?.cool) ev.name=m.title; changed=true });
+  if(changed){ save(); if(current==="s-home") renderHome(); if(current==="s-tickets") renderTickets() }
+}
+const shownTicket=t=>!(t.event?.real&&t.event.cool===false);
 // A real event on an evening everyone is free, 1 to 4 weeks out, that fits the plan
 function pickRealNight(tier,group){
   const lo=Date.now()+6.5*864e5, hi=Date.now()+30*864e5;
@@ -1345,7 +1356,7 @@ document.querySelectorAll("#seg button").forEach(b=>b.onclick=()=>{ seg=b.datase
 function moveSeg(){ const on=document.querySelector("#seg button.on"), p=document.querySelector("#seg .pill"); p.style.left=on.offsetLeft+"px"; p.style.width=on.offsetWidth+"px" }
 function renderTickets(){
   document.querySelectorAll("#seg button").forEach(b=>b.classList.toggle("on",b.dataset.s===seg)); requestAnimationFrame(moveSeg);
-  const list=S.tickets.filter(t=>seg==="up"?!t.checkedIn:t.checkedIn).sort((a,b)=>new Date(a.date)-new Date(b.date));
+  const list=S.tickets.filter(t=>(seg==="up"?!t.checkedIn:t.checkedIn)&&shownTicket(t)).sort((a,b)=>new Date(a.date)-new Date(b.date));
   if(!list.length){ $("walletWrap").innerHTML=`<div class="card empty rise" style="margin-top:20px">${amy("calm",120)}<h3 style="margin-top:6px">${seg==="up"?"No tickets yet":"No past nights yet"}</h3><p class="muted small" style="margin-top:6px">${seg==="up"?"Tap phones with someone you just met.":"Nights you check in to show up here."}</p>${seg==="up"?`<button class="btn sm" style="margin-top:16px" onclick="openTap()">Tap phones</button>`:""}</div>`; return }
   $("walletWrap").innerHTML=`<div class="wallet" id="wallet">${list.map((tk,i)=>{ const others=tk.group.filter(g=>g.id!==tk.mine).map(g=>g.name).join(", ");
     return `<div class="ticket rise d${Math.min(i+1,3)}" onclick="openEvent('${tk.id}',this.querySelector('img'))">

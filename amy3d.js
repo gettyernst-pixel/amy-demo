@@ -27,7 +27,7 @@ import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
 import { clone as cloneSkinned } from "./vendor/addons/utils/SkeletonUtils.js";
 import { ACTS, actFor, prepare, finish, warmUp, prebuild, release } from "./acts.js?v=2026-12-07-215844";
-import { buildRex, rexStep } from "./rex.js?v=2026-12-07-rex2";
+import { loadRex, buildRex, paint as paintRex, startRex, rexStep } from "./rex.js?v=2026-12-07-223314";
 window.AmyActFor = actFor;   // for the app: which activity fits a night
 
 const RM = matchMedia("(prefers-reduced-motion: reduce)");
@@ -43,6 +43,7 @@ const FADE = .35;
 const SPIN = { T:3.4, N:3, R:1, CX:.35 };   // swing: 3 turns in 3.4 s, 1 unit from a centre between them (close enough that the linked arms overlap)
 const ARM_LINK = [.48, 1.3], ARM_FREE = [0, -2.8];   // spin: right arm out to the side (a little back, so both hands meet) to hook the partner's, left arm up in the air (bone's own x, z)
 const _qa = new THREE.Quaternion(), _qb = new THREE.Quaternion(), _eu = new THREE.Euler();
+const HOT = new THREE.Color("#FF6A1F");   // her glow as she charges up into a T-rex
 const FOV = 30;   // her framing inside her box
 const PAD = { l:.26, r:.26, t:.34, b:.1 };   // the drawing reaches this far past her box (share of its size), so a tail, a jump or a tall hat is never cut off
 
@@ -102,7 +103,8 @@ class AmyMascot extends HTMLElement {
     const n = this._taps = (this._taps || 0) + 1;
     clearTimeout(this._calmT); this._calmT = setTimeout(() => this._calm(), 3500);
     navigator.vibrate?.(n > 6 ? [25, 30, 25] : 12);
-    if (n === 7 && !RM.matches && this._scene && Math.random() < .5) { this._startRex(t); return }   // poked too often: half the time, T-rex rage
+    if (n === 4) this._prepRex();                                            // getting annoyed: have the T-rex ready, just in case
+    if (n === 7 && !RM.matches && this._rexR && (window.REX_TEST || Math.random() < .5)) { this._startRex(t); return }   // poked too often: half the time, T-rex rage (REX_TEST: testing only)
     if (this.mood === "sulk" && n > 10) { this._shake = t; this._say(L.sulk[(n - 11) % L.sulk.length], "sulk"); return }   // ignoring you
     this._hop = t;
     if (n <= 3) { this.mood = ""; this.turn = 0; this._flashWave(); this._say(L.hey[n - 1], "") }
@@ -110,27 +112,52 @@ class AmyMascot extends HTMLElement {
     else if (n <= 9) { this.mood = "mad"; this.turn = .9; this.blush = 2.2; this._shake = t; this._say(L.mad[n - 7], "mad") }
     else { this.mood = "sulk"; this.turn = Math.PI; this.blush = 2.4; this._say("Hmph. 😤", "sulk") }
   }
-  /* T-rex rage (rex.js): 10 seconds of roaring and stomping in her own colour, then back to Amy, a bit embarrassed */
+  /* T-rex rage (rex.js): she charges up, explodes into a T-rex in her own colour, it rages for 10 seconds,
+     then she's back, dizzy and a bit embarrassed */
+  _prepRex(){
+    if (this._rexR || this._rexP || !this._scene) return;
+    this._rexP = loadRex().then(g => {
+      if (!this._scene || !this._plush || this._rexR) return;
+      const R = buildRex(g, this._plush); this._scene.add(R.root, R.fx); this._rexR = R;
+      try { const r = this._r; if (r) Promise.resolve(r.compileAsync ? r.compileAsync(this._scene, this._cam) : r.compile(this._scene, this._cam)).catch(() => {}) } catch (e) {}   // its shaders compile now, not at the bang
+    }).catch(() => {}).finally(() => { this._rexP = null });
+  }
   _startRex(t){
-    clearTimeout(this._calmT); this._hush(); this.mood = ""; this.turn = 0;
-    const hex = this._plush?.color.getHexString() || "c4e33c";
-    if (this._rexR && this._rexR.hex !== hex){ this._scene.remove(this._rexR.root, this._rexR.poof); this._rexR = null }   // she changed colour since
-    const R = this._rexR ??= Object.assign(buildRex("#" + hex), { hex });
-    if (!R.root.parent){ this._scene.add(R.root); this._scene.add(R.poof) }
-    R.cyc = -1; R.step = -1; R.rawrAt = -9; R.size = 1; R.face = (this._wx || 0) > .6 ? Math.PI - .55 : .55;
+    const R = this._rexR;
+    clearTimeout(this._calmT); this._hush(); this.mood = "mad"; this.turn = 0;
+    if (R.hex !== this._plush.color.getHexString()) paintRex(R, this._plush);   // she changed colour since
+    startRex(R, this._wx || 0, this._bodyBox ? this._bodyBox.max.y : 2.2);
     this._rex = { t0: t };
     if (this._act){ this._act.root.visible = false; this._act.st?._attached?.forEach(o => o.visible = false) }   // props hide while she rages
     this._say("Grrr…", "mad");
   }
-  _endRex(t){
-    const R = this._rexR; if (!R || !this._rex) return;
-    R.root.visible = false; R.poof.visible = false;
-    this._rex = null; this._model.visible = true; this._shadow.scale.x = 1;
+  _rexBack(t){                                           // she's Amy again
+    this._rex.back = true;
     if (this._act){ this._act.root.visible = true; this._act.st?._attached?.forEach(o => o.visible = true) }
     this._taps = 0; this.mood = ""; this.turn = 0;
     if (this._baseBlush === undefined) this._baseBlush = this.blush ?? 0;
     this.blush = 2.4; this._hop = t; this._say("Oops… sorry 😳", "");
-    clearTimeout(this._calmT); this._calmT = setTimeout(() => this._calm(), 2600);
+    clearTimeout(this._calmT); this._calmT = setTimeout(() => this._calm(), 3400);
+  }
+  _endRex(t){
+    const R = this._rexR; if (!R || !this._rex) return;
+    if (!this._rex.back) this._rexBack(t);
+    R.root.visible = false; R.fx.visible = false;
+    this._rex = null; this._model.visible = true; this._shadow.scale.set(1, 1, 1);
+    this._plush.emissive?.setRGB(0, 0, 0);
+    const L = this._lights; L.key.intensity = L.k; L.key.color.copy(L.kc); L.hemi.intensity = L.h;
+  }
+  _flash(k){                                             // the whole screen flashes white-hot from where she is
+    const r = this.getBoundingClientRect(), x = r.left + r.width/2, y = r.top + r.height*.55, f = document.createElement("div");
+    f.style.cssText = `position:fixed;inset:0;z-index:2147483646;pointer-events:none;background:radial-gradient(circle at ${x}px ${y}px,#fff 0,#fff 16%,rgba(255,238,205,.94) 36%,rgba(255,176,96,.6) 68%,rgba(255,120,60,.35) 100%)`;
+    document.body.append(f);
+    f.animate([{ opacity:k }, { opacity:k, offset:.12 }, { opacity:0 }], { duration:560, easing:"ease-out" }).onfinish = () => f.remove();
+    setTimeout(() => f.remove(), 1000);
+  }
+  _kick(k){                                              // the whole screen jolts
+    const el = this.closest(".screen") || this, a = 11*k, kf = [];
+    for (let i = 0; i < 9; i++){ const d = a*(1 - i/9); kf.push({ transform:`translate(${(i%2 ? -1 : 1)*d*(.7 + .3*Math.sin(i*2.3))}px,${Math.cos(i*1.9)*d*.6}px)` }) }
+    kf.push({ transform:"none" }); el.animate(kf, { duration:Math.round(380 + 160*k), easing:"linear" });
   }
   _calm(){
     const was = this.mood; this._taps = 0; this.mood = ""; this.turn = 0;
@@ -173,8 +200,9 @@ class AmyMascot extends HTMLElement {
       this._loading = false;
       if (!this._r) return;                                   // scrolled away while loading
       const scene = new THREE.Scene();
-      scene.add(new THREE.HemisphereLight(0xffffff, 0x3a3f22, 1.1));
+      const hemi = new THREE.HemisphereLight(0xffffff, 0x3a3f22, 1.1); scene.add(hemi);
       const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(-3,5,4.5); scene.add(key);
+      this._lights = { hemi, key, h: hemi.intensity, k: key.intensity, kc: key.color.clone() };
       const rim = new THREE.DirectionalLight(0xffffff, 1.6); rim.position.set(3,3,-4); scene.add(rim);
       this._cam = new THREE.PerspectiveCamera(FOV, 1, .1, 50);
       // per-instance copy of the model (meshes are shared, nodes are not)
@@ -202,6 +230,9 @@ class AmyMascot extends HTMLElement {
         Promise.resolve(renderer.compileAsync ? renderer.compileAsync(scene, this._cam) : renderer.compile(scene, this._cam)).catch(() => {}).finally(() => scene.remove(g));
       } catch (e) {}
       prebuild();                                           // once per page: build every prop ahead of time
+      // the T-rex (rex.js): fetched and built in quiet moments, so the taps that lead up to it never stutter
+      const idle = window.requestIdleCallback ? f => requestIdleCallback(f, { timeout:8000 }) : f => setTimeout(f, 6000);
+      idle(() => loadRex().then(() => idle(() => { const b = this.closest("button"); if (!b || b.dataset.react) this._prepRex() })).catch(() => {}));
     }
     // environment reflections for the glossy visor (per graphics context)
     const pm = new THREE.PMREMGenerator(renderer); this._scene.environment = pm.fromScene(new RoomEnvironment(), .04).texture; pm.dispose();
@@ -413,17 +444,26 @@ class AmyMascot extends HTMLElement {
     const hide = this._hearts?.visible ? 0 : 1;
     if (this._eyesH) this._eyesH.scale.y = Math.max(.01, 1.14*(1-this._eyeMix)*open*hide);
     if (this._eyesR) this._eyesR.scale.y = Math.max(.01, 1.14*this._eyeMix*open*hide*this._lidS);
-    let camAt = null;
-    if (this._rex){                                      // T-rex rage: pose it, hide Amy behind the poof, shake the camera on roars and stomps
-      const R = this._rexR, o = rexStep(R, still ? 99 : t - this._rex.t0);
-      R.root.position.set(this._wx, 0, 0); R.poof.position.set(this._wx, 0, 0);
-      this._model.visible = !o.hideAmy; this._shadow.scale.x = o.hideAmy ? 1.5 : 1;
+    let camAt = null, zoomed = false;
+    if (this._rex){                                      // T-rex rage (rex.js): it says what to do with Amy, the camera, the lights, the screen and the phone
+      const R = this._rexR, o = rexStep(R, still ? 99 : t - this._rex.t0, this._wx), a = o.amy;
+      this._model.visible = a.show;
+      if (a.show){ this._wrap.scale.multiplyScalar(a.scale); this._wrap.scale.y *= a.sy; this._wrap.position.x += a.jx; this._wrap.position.y += a.jy; this._wrap.rotation.z += a.rz }
+      this._plush.emissive?.copy(HOT).multiplyScalar(a.glow);
+      const rs = o.rexShown ? o.rexScale || 0 : 0, ss = Math.max(a.show ? a.scale : 0, 1 + .6*rs); this._shadow.scale.set(ss, a.show ? ss : 1 + .3*rs, 1);
+      const L = this._lights; L.key.intensity = L.k*(1 + o.light); L.key.color.copy(L.kc).lerp(HOT, o.warm*.45); L.hemi.intensity = L.h*(1 + o.light*.4);
+      if (o.flash) this._flash(o.flash);
+      if (o.kick) this._kick(o.kick);
+      if (o.say) this._say(o.say[0], o.say[1]);
+      if (o.back) this._rexBack(t);
       if (o.buzz && navigator.userActivation?.hasBeenActive) navigator.vibrate?.(o.buzz);
-      if (o.shake){ camAt = this._cam.position.clone(); this._cam.position.x += (Math.random() - .5) * 2 * o.shake; this._cam.position.y += (Math.random() - .5) * 2 * o.shake }
+      if (o.shake){ camAt = this._cam.position.clone(); this._cam.position.x += o.shake*(Math.sin(t*61)*.6 + Math.sin(t*97)*.4); this._cam.position.y += o.shake*(Math.sin(t*67 + 1)*.6 + Math.sin(t*89 + 2)*.4) }
+      if (o.zoom > .002){ this._cam.zoom = 1 + o.zoom; this._cam.updateProjectionMatrix(); zoomed = true }
       if (o.done || still) this._endRex(t);
     }
     this._r?.render(this._scene, this._cam);
     if (camAt) this._cam.position.copy(camAt);
+    if (zoomed){ this._cam.zoom = 1; this._cam.updateProjectionMatrix() }
     if (this._act?.st) finish(this, this._act.st);       // activity acting is per frame: bones back as the clip left them
   }
 }

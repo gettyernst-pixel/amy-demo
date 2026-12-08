@@ -1,7 +1,7 @@
 /* Amy's offline copy (made by make-sw.py, don't edit by hand).
    After one visit the whole app is on the phone, so it opens even with bad or no Wi-Fi.
    The page itself always tries the network first (3 s), so a new version shows up as soon as it's online. */
-const VERSION = "b17e707e8b", SHELL = "amy-shell-" + VERSION, MEDIA = "amy-media";
+const VERSION = "cccc95ed7c", SHELL = "amy-shell-" + VERSION, MEDIA = "amy-media";
 const FILES = [
 "./",
 "amy.css",
@@ -9,12 +9,13 @@ const FILES = [
 "prefs/bank.js",
 "prefs/engine.js",
 "manifest.webmanifest",
-"amy3d.js?v=2026-12-07-215844",
+"amy3d.js?v=2026-12-07-223314",
 "match.js?v=2026-12-06b",
 "data/events.json?v=2026-12-07-cool2",
 "acts.js?v=2026-12-07-215844",
-"rex.js?v=2026-12-07-rex2",
+"rex.js?v=2026-12-07-223314",
 "mascot/amy.glb?v=2026-12-06-greet",
+"mascot/amy-rex.glb?v=2026-12-07-pro3",
 "vendor/supabase-2.120.0.js",
 "vendor/three.module.min.js",
 "vendor/addons/environments/RoomEnvironment.js",

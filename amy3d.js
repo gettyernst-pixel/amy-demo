@@ -26,7 +26,7 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
 import { clone as cloneSkinned } from "./vendor/addons/utils/SkeletonUtils.js";
-import { ACTS, actFor, prepare, finish, warmUp, prebuild, release } from "./acts.js?v=2026-12-07-215547";
+import { ACTS, actFor, prepare, finish, warmUp, prebuild, release } from "./acts.js?v=2026-12-07-215844";
 import { buildRex, rexStep } from "./rex.js?v=2026-12-07-rex2";
 window.AmyActFor = actFor;   // for the app: which activity fits a night
 
@@ -95,7 +95,7 @@ class AmyMascot extends HTMLElement {
   _react(){
     const t = performance.now()/1000;
     const btn = this.closest("button");
-    if ((btn && !btn.dataset.react) || this._pose.startsWith("skit_")) { this._hop = t; return }   // e.g. the tap screen: tapping her starts the search
+    if ((btn && !btn.dataset.react) || (this._pose.startsWith("skit_") && !this._pose.startsWith("skit_dance"))) { this._hop = t; return }   // e.g. the tap screen (tapping starts the search), or mid-skit
     if (this._rex) { navigator.vibrate?.(15); return }                       // already a T-rex: it's busy raging
     const L = LINES[this.getAttribute("lines")] || LINES.normal;             // e.g. lines="out" when you're out of taps
     if (this._baseBlush === undefined) this._baseBlush = this.blush ?? 0;
@@ -123,7 +123,8 @@ class AmyMascot extends HTMLElement {
     this._say("Grrr…", "mad");
   }
   _endRex(t){
-    const R = this._rexR; R.root.visible = false; R.poof.visible = false;
+    const R = this._rexR; if (!R || !this._rex) return;
+    R.root.visible = false; R.poof.visible = false;
     this._rex = null; this._model.visible = true; this._shadow.scale.x = 1;
     if (this._act){ this._act.root.visible = true; this._act.st?._attached?.forEach(o => o.visible = true) }
     this._taps = 0; this.mood = ""; this.turn = 0;

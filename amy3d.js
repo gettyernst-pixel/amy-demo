@@ -26,7 +26,8 @@ import * as THREE from "./vendor/three.module.min.js";
 import { GLTFLoader } from "./vendor/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "./vendor/addons/environments/RoomEnvironment.js";
 import { clone as cloneSkinned } from "./vendor/addons/utils/SkeletonUtils.js";
-import { ACTS, actFor, prepare, finish, warmUp, prebuild, release } from "./acts.js?v=2026-12-07-171425";
+import { ACTS, actFor, prepare, finish, warmUp, prebuild, release } from "./acts.js?v=2026-12-07-215547";
+import { buildRex, rexStep } from "./rex.js?v=2026-12-07-rex2";
 window.AmyActFor = actFor;   // for the app: which activity fits a night
 
 const RM = matchMedia("(prefers-reduced-motion: reduce)");
@@ -95,17 +96,40 @@ class AmyMascot extends HTMLElement {
     const t = performance.now()/1000;
     const btn = this.closest("button");
     if ((btn && !btn.dataset.react) || this._pose.startsWith("skit_")) { this._hop = t; return }   // e.g. the tap screen: tapping her starts the search
+    if (this._rex) { navigator.vibrate?.(15); return }                       // already a T-rex: it's busy raging
     const L = LINES[this.getAttribute("lines")] || LINES.normal;             // e.g. lines="out" when you're out of taps
     if (this._baseBlush === undefined) this._baseBlush = this.blush ?? 0;
     const n = this._taps = (this._taps || 0) + 1;
     clearTimeout(this._calmT); this._calmT = setTimeout(() => this._calm(), 3500);
     navigator.vibrate?.(n > 6 ? [25, 30, 25] : 12);
+    if (n === 7 && !RM.matches && this._scene && Math.random() < .5) { this._startRex(t); return }   // poked too often: half the time, T-rex rage
     if (this.mood === "sulk" && n > 10) { this._shake = t; this._say(L.sulk[(n - 11) % L.sulk.length], "sulk"); return }   // ignoring you
     this._hop = t;
     if (n <= 3) { this.mood = ""; this.turn = 0; this._flashWave(); this._say(L.hey[n - 1], "") }
     else if (n <= 6) { this.mood = "meh"; this.turn = .35; this._shake = t; this._say(L.meh[n - 4], "meh") }
     else if (n <= 9) { this.mood = "mad"; this.turn = .9; this.blush = 2.2; this._shake = t; this._say(L.mad[n - 7], "mad") }
     else { this.mood = "sulk"; this.turn = Math.PI; this.blush = 2.4; this._say("Hmph. 😤", "sulk") }
+  }
+  /* T-rex rage (rex.js): 10 seconds of roaring and stomping in her own colour, then back to Amy, a bit embarrassed */
+  _startRex(t){
+    clearTimeout(this._calmT); this._hush(); this.mood = ""; this.turn = 0;
+    const hex = this._plush?.color.getHexString() || "c4e33c";
+    if (this._rexR && this._rexR.hex !== hex){ this._scene.remove(this._rexR.root, this._rexR.poof); this._rexR = null }   // she changed colour since
+    const R = this._rexR ??= Object.assign(buildRex("#" + hex), { hex });
+    if (!R.root.parent){ this._scene.add(R.root); this._scene.add(R.poof) }
+    R.cyc = -1; R.step = -1; R.rawrAt = -9; R.size = 1; R.face = (this._wx || 0) > .6 ? Math.PI - .55 : .55;
+    this._rex = { t0: t };
+    if (this._act){ this._act.root.visible = false; this._act.st?._attached?.forEach(o => o.visible = false) }   // props hide while she rages
+    this._say("Grrr…", "mad");
+  }
+  _endRex(t){
+    const R = this._rexR; R.root.visible = false; R.poof.visible = false;
+    this._rex = null; this._model.visible = true; this._shadow.scale.x = 1;
+    if (this._act){ this._act.root.visible = true; this._act.st?._attached?.forEach(o => o.visible = true) }
+    this._taps = 0; this.mood = ""; this.turn = 0;
+    if (this._baseBlush === undefined) this._baseBlush = this.blush ?? 0;
+    this.blush = 2.4; this._hop = t; this._say("Oops… sorry 😳", "");
+    clearTimeout(this._calmT); this._calmT = setTimeout(() => this._calm(), 2600);
   }
   _calm(){
     const was = this.mood; this._taps = 0; this.mood = ""; this.turn = 0;
@@ -388,7 +412,17 @@ class AmyMascot extends HTMLElement {
     const hide = this._hearts?.visible ? 0 : 1;
     if (this._eyesH) this._eyesH.scale.y = Math.max(.01, 1.14*(1-this._eyeMix)*open*hide);
     if (this._eyesR) this._eyesR.scale.y = Math.max(.01, 1.14*this._eyeMix*open*hide*this._lidS);
+    let camAt = null;
+    if (this._rex){                                      // T-rex rage: pose it, hide Amy behind the poof, shake the camera on roars and stomps
+      const R = this._rexR, o = rexStep(R, still ? 99 : t - this._rex.t0);
+      R.root.position.set(this._wx, 0, 0); R.poof.position.set(this._wx, 0, 0);
+      this._model.visible = !o.hideAmy; this._shadow.scale.x = o.hideAmy ? 1.5 : 1;
+      if (o.buzz && navigator.userActivation?.hasBeenActive) navigator.vibrate?.(o.buzz);
+      if (o.shake){ camAt = this._cam.position.clone(); this._cam.position.x += (Math.random() - .5) * 2 * o.shake; this._cam.position.y += (Math.random() - .5) * 2 * o.shake }
+      if (o.done || still) this._endRex(t);
+    }
     this._r?.render(this._scene, this._cam);
+    if (camAt) this._cam.position.copy(camAt);
     if (this._act?.st) finish(this, this._act.st);       // activity acting is per frame: bones back as the clip left them
   }
 }

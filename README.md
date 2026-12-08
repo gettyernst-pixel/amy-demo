@@ -8,7 +8,7 @@
   <img src="docs/demo.gif" width="540" alt="Two phones: Alex and Ines tap, each Amy visits the other phone, Amy finds a free night in both calendars, and both phones get the same ticket">
 </p>
 
-Amy was built as the working demo for our team's pre-seed startup pitch (December 2026). It is a real, installable phone app. It is not a click-through mock-up.
+**I built this app** ([@gettyernst-pixel](https://github.com/gettyernst-pixel)) as the working demo for our team's pre-seed startup pitch (December 2026). It is a real, installable phone app. It is not a click-through mock-up.
 
 ## What it does
 
